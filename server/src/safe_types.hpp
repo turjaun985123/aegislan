@@ -5,11 +5,13 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <dirent.h>
 #include <expected>
 #include <fcntl.h>
 #include <iomanip>
 #include <memory>
+#include <optional>
 #include <span>
 #include <sstream>
 #include <string>
@@ -160,6 +162,140 @@ using UniqueDir = std::unique_ptr<DIR, DirDeleter>;
     for (const uint8_t b : bytes) {
         out.push_back(kHex[(b >> 4U) & 0x0FU]);
         out.push_back(kHex[b & 0x0FU]);
+    }
+    return out;
+}
+
+// Minimal self-contained SHA-256 (FIPS 180-4); no external dependencies.
+// Used for hash-keyed sessions and pairing-ticket storage so raw secrets
+// are never kept in server memory maps.
+[[nodiscard]] inline std::array<uint8_t, 32> sha256_digest(std::span<const uint8_t> data) {
+    static constexpr std::array<uint32_t, 64> kK = {
+        0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U, 0x3956c25bU, 0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U,
+        0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U, 0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U,
+        0xe49b69c1U, 0xefbe4786U, 0x0fc19dc6U, 0x240ca1ccU, 0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU,
+        0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U, 0xc6e00bf3U, 0xd5a79147U, 0x06ca6351U, 0x14292967U,
+        0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU, 0x53380d13U, 0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U,
+        0xa2bfe8a1U, 0xa81a664bU, 0xc24b8b70U, 0xc76c51a3U, 0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U,
+        0x19a4c116U, 0x1e376c08U, 0x2748774cU, 0x34b0bcb5U, 0x391c0cb3U, 0x4ed8aa4aU, 0x5b9cca4fU, 0x682e6ff3U,
+        0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U, 0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U};
+    std::array<uint32_t, 8> h = {0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU,
+                                 0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U};
+    const auto rotr = [](uint32_t x, uint32_t n) { return (x >> n) | (x << (32U - n)); };
+
+    // Build the padded message: data || 0x80 || zeros || 64-bit BE bit length.
+    const uint64_t bit_len = static_cast<uint64_t>(data.size()) * 8U;
+    const size_t padded_size = ((data.size() + 9U + 63U) / 64U) * 64U;
+    std::vector<uint8_t> msg(padded_size, 0U);
+    if (!data.empty()) {
+        std::memcpy(msg.data(), data.data(), data.size());
+    }
+    msg[data.size()] = 0x80U;
+    for (size_t i = 0; i < 8; ++i) {
+        msg[padded_size - 1 - i] = static_cast<uint8_t>((bit_len >> (i * 8U)) & 0xFFU);
+    }
+
+    std::array<uint32_t, 64> w{};
+    for (size_t block = 0; block < padded_size; block += 64) {
+        for (size_t i = 0; i < 16; ++i) {
+            const size_t o = block + i * 4;
+            w[i] = (static_cast<uint32_t>(msg[o]) << 24U) | (static_cast<uint32_t>(msg[o + 1]) << 16U) |
+                   (static_cast<uint32_t>(msg[o + 2]) << 8U) | static_cast<uint32_t>(msg[o + 3]);
+        }
+        for (size_t i = 16; i < 64; ++i) {
+            const uint32_t s0 = rotr(w[i - 15], 7U) ^ rotr(w[i - 15], 18U) ^ (w[i - 15] >> 3U);
+            const uint32_t s1 = rotr(w[i - 2], 17U) ^ rotr(w[i - 2], 19U) ^ (w[i - 2] >> 10U);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+        for (size_t i = 0; i < 64; ++i) {
+            const uint32_t s1 = rotr(e, 6U) ^ rotr(e, 11U) ^ rotr(e, 25U);
+            const uint32_t ch = (e & f) ^ (~e & g);
+            const uint32_t t1 = hh + s1 + ch + kK[i] + w[i];
+            const uint32_t s0 = rotr(a, 2U) ^ rotr(a, 13U) ^ rotr(a, 22U);
+            const uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+            const uint32_t t2 = s0 + maj;
+            hh = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+    }
+
+    std::array<uint8_t, 32> out{};
+    for (size_t i = 0; i < 8; ++i) {
+        out[i * 4] = static_cast<uint8_t>((h[i] >> 24U) & 0xFFU);
+        out[i * 4 + 1] = static_cast<uint8_t>((h[i] >> 16U) & 0xFFU);
+        out[i * 4 + 2] = static_cast<uint8_t>((h[i] >> 8U) & 0xFFU);
+        out[i * 4 + 3] = static_cast<uint8_t>(h[i] & 0xFFU);
+    }
+    return out;
+}
+
+[[nodiscard]] inline std::string sha256_hex(std::string_view input) {
+    const auto* bytes = reinterpret_cast<const uint8_t*>(input.data());
+    return bytes_to_hex(sha256_digest(std::span<const uint8_t>(bytes, input.size())));
+}
+
+// Base64url (RFC 4648 §5) without padding.
+[[nodiscard]] inline std::string base64url_encode(std::span<const uint8_t> data) {
+    static constexpr char kAlphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    std::string out;
+    out.reserve(((data.size() + 2) / 3) * 4);
+    size_t i = 0;
+    for (; i + 3 <= data.size(); i += 3) {
+        const uint32_t n = (static_cast<uint32_t>(data[i]) << 16U) |
+                           (static_cast<uint32_t>(data[i + 1]) << 8U) | static_cast<uint32_t>(data[i + 2]);
+        out.push_back(kAlphabet[(n >> 18U) & 0x3FU]);
+        out.push_back(kAlphabet[(n >> 12U) & 0x3FU]);
+        out.push_back(kAlphabet[(n >> 6U) & 0x3FU]);
+        out.push_back(kAlphabet[n & 0x3FU]);
+    }
+    const size_t rem = data.size() - i;
+    if (rem == 1) {
+        const uint32_t n = static_cast<uint32_t>(data[i]) << 16U;
+        out.push_back(kAlphabet[(n >> 18U) & 0x3FU]);
+        out.push_back(kAlphabet[(n >> 12U) & 0x3FU]);
+    } else if (rem == 2) {
+        const uint32_t n = (static_cast<uint32_t>(data[i]) << 16U) |
+                           (static_cast<uint32_t>(data[i + 1]) << 8U);
+        out.push_back(kAlphabet[(n >> 18U) & 0x3FU]);
+        out.push_back(kAlphabet[(n >> 12U) & 0x3FU]);
+        out.push_back(kAlphabet[(n >> 6U) & 0x3FU]);
+    }
+    return out;
+}
+
+[[nodiscard]] inline std::optional<std::vector<uint8_t>> base64url_decode(std::string_view input) {
+    if (input.size() % 4 == 1) {
+        return std::nullopt;
+    }
+    const auto value_of = [](char ch) -> int {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (c >= 'A' && c <= 'Z') return static_cast<int>(c - 'A');
+        if (c >= 'a' && c <= 'z') return static_cast<int>(c - 'a') + 26;
+        if (c >= '0' && c <= '9') return static_cast<int>(c - '0') + 52;
+        if (c == '-') return 62;
+        if (c == '_') return 63;
+        return -1;
+    };
+    std::vector<uint8_t> out;
+    out.reserve((input.size() / 4) * 3 + 3);
+    uint32_t acc = 0;
+    int acc_bits = 0;
+    for (const char ch : input) {
+        const int v = value_of(ch);
+        if (v < 0) {
+            return std::nullopt;
+        }
+        acc = (acc << 6U) | static_cast<uint32_t>(v);
+        acc_bits += 6;
+        if (acc_bits >= 8) {
+            acc_bits -= 8;
+            out.push_back(static_cast<uint8_t>((acc >> static_cast<uint32_t>(acc_bits)) & 0xFFU));
+        }
+    }
+    // Reject non-canonical encodings with non-zero trailing pad bits.
+    if (acc_bits > 0 && (acc & ((1U << static_cast<uint32_t>(acc_bits)) - 1U)) != 0U) {
+        return std::nullopt;
     }
     return out;
 }

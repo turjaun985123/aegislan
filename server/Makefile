@@ -8,6 +8,7 @@ BIN      := $(BUILD)/aegislan
 SRC_DIR  := src
 WEB_DIR  := web
 TEST_BIN := $(BUILD)/aegislan_tests
+AUTH_TEST_BIN := $(BUILD)/test_auth
 WEB_HDR  := $(BUILD)/web_assets.hpp
 EMBED    := ../tools/embed_web.py
 
@@ -60,8 +61,20 @@ $(TEST_BIN): tests/test_core.cpp $(WEB_HDR)
 		$(SRC_DIR)/http_parser.cpp $(SRC_DIR)/net_utils.cpp $(SRC_DIR)/logger.cpp \
 		-o $@ $(LDFLAGS)
 
-test: $(TEST_BIN)
+# Auth tests: auth.cpp's non-header deps today are only the header-only
+# safe_types/config helpers; logger/net_utils are linked defensively (fixed-
+# string security logging may land there), and a standalone sha256 TU is
+# picked up automatically if Seat A's hash-keyed sessions add one.
+$(AUTH_TEST_BIN): tests/test_auth.cpp $(SRC_DIR)/auth.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) tests/test_auth.cpp $(SRC_DIR)/auth.cpp \
+		$(SRC_DIR)/logger.cpp $(SRC_DIR)/net_utils.cpp \
+		$(wildcard $(SRC_DIR)/sha256.cpp) \
+		-o $@ $(LDFLAGS)
+
+test: $(TEST_BIN) $(AUTH_TEST_BIN)
 	@$(TEST_BIN)
+	@$(AUTH_TEST_BIN)
 
 integration: $(BIN)
 	@AEGISLAN_BIN="$(abspath $(BIN))" bash tests/integration.sh

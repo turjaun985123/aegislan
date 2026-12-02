@@ -22,6 +22,12 @@ inline constexpr size_t kMaxSearchVisited = 8000;
 inline constexpr int kMaxSearchDepth = 8;
 inline constexpr size_t kMaxPreviewBytes = 256 * 1024;
 inline constexpr size_t kMaxUploadChunk = 64 * 1024;
+// PARTIAL single-source (W1 contracts §6): this is the ONE router-side session
+// TTL, used by BOTH GET /api/info (session_ttl_sec) and the /api/auth +
+// /api/pair Set-Cookie Max-Age. It MUST match AuthManager::kSessionTtl (24h).
+// True single-sourcing needs a public AuthManager TTL accessor in auth.hpp
+// (owned by another seat) — queued for the integration lead.
+inline constexpr int64_t kSessionTtlSec = 86400;
 
 [[nodiscard]] std::string lower(std::string_view s) {
     return to_lower_ascii(s);
@@ -189,6 +195,14 @@ Router::Router(const ServerConfig& cfg,
       stats_(stats),
       interfaces_(std::move(interfaces)),
       hostname_(std::move(hostname)) {
+    // Server identity (W1 contracts §1): 16 CSPRNG bytes -> 32 hex chars.
+    // Fail-closed: on CSPRNG failure instance_id_ stays empty and main.cpp
+    // refuses to start (identity_ok() == false).
+    std::array<uint8_t, 16> id_bytes{};
+    if (csprng_bytes(id_bytes)) {
+        instance_id_ = bytes_to_hex(id_bytes);
+    }
+
     auto add_host = [&](std::string host) {
         host = lower(host);
         while (!host.empty() && host.back() == '.') host.pop_back();
@@ -465,6 +479,12 @@ HttpResponse Router::route(const HttpRequest& req,
             }
             return handle_auth(req, client_fd, client_ip);
         }
+        if (path == "/api/pair") {
+            if (!method_is(req, "POST")) {
+                return json_error(405, "METHOD_NOT_ALLOWED", "Use POST");
+            }
+            return handle_pair(req, client_fd, client_ip);
+        }
         if (path == "/api/logout") {
             if (!method_is(req, "POST")) {
                 return json_error(405, "METHOD_NOT_ALLOWED", "Use POST");
@@ -626,6 +646,10 @@ HttpResponse Router::handle_info(const HttpRequest& req, const RequestContext& c
     oss << "{\"ok\":true"
         << ",\"app\":\"AegisLAN\""
         << ",\"version\":\"" << kAppVersion << "\""
+        // instance_id / sid are random ids, not info: UNMASKED even in the
+        // locked view (W1 contracts §1 — wrong-server + restart detection).
+        << ",\"instance_id\":\"" << json_escape(instance_id_) << "\""
+        << ",\"sid\":\"" << json_escape(sid()) << "\""
         << ",\"hostname\":\"" << json_escape(locked_view ? "protected" : hostname_) << "\""
         << ",\"root_name\":\"" << json_escape(locked_view ? "Protected vault" : vfs_.root_name()) << "\""
         << ",\"mode\":\"" << security_mode_name(cfg_.security_mode) << "\""
@@ -638,7 +662,7 @@ HttpResponse Router::handle_info(const HttpRequest& req, const RequestContext& c
         << ",\"authenticated\":" << (ctx.authenticated ? "true" : "false")
         << ",\"can_write\":" << (ctx.write_allowed ? "true" : "false")
         << ",\"upload_limit\":" << cfg_.max_upload_bytes
-        << ",\"session_ttl_sec\":86400"
+        << ",\"session_ttl_sec\":" << kSessionTtlSec
         << ",\"uptime_sec\":"
         << std::chrono::duration_cast<std::chrono::seconds>(
                std::chrono::steady_clock::now() - stats_.started_at)
@@ -698,6 +722,12 @@ HttpResponse Router::handle_auth(const HttpRequest& req,
     }
 
     AuthResult result = auth_.authenticate(client_ip, pin_it->second);
+    if (result.internal_error) {
+        // Fail-closed CSPRNG (W1 contracts §2): no session was issued.
+        stats_.auth_failures.fetch_add(1, std::memory_order_relaxed);
+        logger_.log_security("AUTH", client_ip, "/api/auth", "authentication unavailable");
+        return json_error(503, "AUTH_UNAVAILABLE", "Authentication is temporarily unavailable");
+    }
     if (result.rate_limited) {
         stats_.auth_failures.fetch_add(1, std::memory_order_relaxed);
         logger_.log_security("AUTH", client_ip, "/api/auth", "rate limited after repeated failures");
@@ -716,7 +746,68 @@ HttpResponse Router::handle_auth(const HttpRequest& req,
                                "\",\"expires_in\":" + std::to_string(result.expires_in_sec) + "}");
     res.set_header("Set-Cookie",
                    "aegislan_token=" + result.token +
-                       "; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400");
+                       "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" +
+                       std::to_string(kSessionTtlSec));
+    return res;
+}
+
+HttpResponse Router::handle_pair(const HttpRequest& req,
+                                 int client_fd,
+                                 std::string_view client_ip) {
+    // Pairing-ticket redemption (W1 contracts §1). Same global gates as
+    // /api/auth: Host + global rate limit + CSRF (X-AegisLAN: 1) already ran
+    // in handle(). Ticket and sid values are NEVER logged — fixed strings only.
+    auto body_res = read_bounded_body(client_fd, req, 4096, 5000);
+    if (!body_res) {
+        return json_error(400, "BAD_BODY", "Unable to read pairing payload", true);
+    }
+    const std::string_view body(reinterpret_cast<const char*>(body_res->data()), body_res->size());
+    auto parsed = parse_flat_json_object(body);
+    if (!parsed) {
+        return json_error(400, "BAD_JSON", "Expected a JSON object with a pairing ticket");
+    }
+
+    // Wrong-server check FIRST: a foreign server must NOT consume the ticket,
+    // so redeem_pairing_ticket() is not called on sid mismatch.
+    auto sid_it = parsed->find("sid");
+    if (sid_it == parsed->end() || sid_it->second != sid()) {
+        logger_.log_security("PAIR", client_ip, "/api/pair", "pairing ticket rejected");
+        return json_error(401, "SERVER_MISMATCH", "This pairing code belongs to a different server");
+    }
+    auto ticket_it = parsed->find("ticket");
+    if (ticket_it == parsed->end() || ticket_it->second.empty()) {
+        logger_.log_security("PAIR", client_ip, "/api/pair", "pairing ticket rejected");
+        return json_error(401, "PAIR_TICKET_INVALID", "That pairing code is not valid");
+    }
+
+    AuthResult result = auth_.redeem_pairing_ticket(client_ip, ticket_it->second);
+    if (result.internal_error) {
+        // CSPRNG failure while issuing the session (W1 contracts §1/§2).
+        stats_.auth_failures.fetch_add(1, std::memory_order_relaxed);
+        logger_.log_security("PAIR", client_ip, "/api/pair", "pairing unavailable");
+        return json_error(503, "AUTH_UNAVAILABLE", "Pairing is temporarily unavailable");
+    }
+    if (result.rate_limited) {
+        stats_.auth_failures.fetch_add(1, std::memory_order_relaxed);
+        logger_.log_security("PAIR", client_ip, "/api/pair", "rate limited after repeated failures");
+        HttpResponse res = json_error(429, "RATE_LIMITED", "Too many attempts. Try again shortly.");
+        res.set_header("Retry-After", std::to_string(std::max(1, result.retry_after_sec)));
+        return res;
+    }
+    if (!result.ok) {
+        // Unknown / expired / consumed are indistinguishable by design.
+        stats_.auth_failures.fetch_add(1, std::memory_order_relaxed);
+        logger_.log_security("PAIR", client_ip, "/api/pair", "pairing ticket rejected");
+        return json_error(401, "PAIR_TICKET_INVALID", "That pairing code is not valid");
+    }
+
+    logger_.log_security("PAIR", client_ip, "/api/pair", "pairing ticket accepted");
+    HttpResponse res = json_ok("{\"ok\":true,\"token\":\"" + result.token +
+                               "\",\"expires_in\":" + std::to_string(result.expires_in_sec) + "}");
+    res.set_header("Set-Cookie",
+                   "aegislan_token=" + result.token +
+                       "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" +
+                       std::to_string(kSessionTtlSec));
     return res;
 }
 

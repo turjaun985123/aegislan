@@ -35,6 +35,14 @@ public:
 
     [[nodiscard]] bool host_allowed(std::string_view host_header) const;
     [[nodiscard]] std::string primary_url() const;
+    // Server identity (W1 contracts §1): 16 CSPRNG bytes, hex (32 chars),
+    // generated at construction. Empty iff the CSPRNG failed; the startup
+    // path must refuse to start in that case (fail-closed, §2).
+    [[nodiscard]] const std::string& instance_id() const noexcept { return instance_id_; }
+    [[nodiscard]] std::string sid() const {
+        return instance_id_.size() >= 8 ? instance_id_.substr(0, 8) : std::string{};
+    }
+    [[nodiscard]] bool identity_ok() const noexcept { return !instance_id_.empty(); }
     [[nodiscard]] const std::vector<std::string>& allowed_hosts() const noexcept {
         return allowed_hosts_;
     }
@@ -59,6 +67,9 @@ private:
     [[nodiscard]] HttpResponse handle_info(const HttpRequest& req, const RequestContext& ctx);
     [[nodiscard]] HttpResponse handle_session(const HttpRequest& req, const RequestContext& ctx);
     [[nodiscard]] HttpResponse handle_auth(const HttpRequest& req,
+                                           int client_fd,
+                                           std::string_view client_ip);
+    [[nodiscard]] HttpResponse handle_pair(const HttpRequest& req,
                                            int client_fd,
                                            std::string_view client_ip);
     [[nodiscard]] HttpResponse handle_logout(const HttpRequest& req);
@@ -115,6 +126,7 @@ private:
     std::string hostname_;
     std::vector<std::string> allowed_hosts_;
     std::string primary_url_;
+    std::string instance_id_;
 
     mutable std::mutex summary_mutex_;
     mutable std::optional<FolderSummary> summary_cache_;

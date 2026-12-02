@@ -23,6 +23,7 @@ DiscoveryService::DiscoveryService(uint16_t discovery_port,
                                    std::string hostname,
                                    std::string root_name,
                                    SecurityMode security_mode,
+                                   std::string sid,
                                    Logger& logger)
     : discovery_port_(discovery_port),
       http_port_(http_port),
@@ -30,6 +31,7 @@ DiscoveryService::DiscoveryService(uint16_t discovery_port,
       hostname_(std::move(hostname)),
       root_name_(std::move(root_name)),
       security_mode_(security_mode),
+      sid_(std::move(sid)),
       logger_(logger) {}
 
 DiscoveryService::~DiscoveryService() {
@@ -124,6 +126,7 @@ void DiscoveryService::run_loop() {
              << ",\"version\":\"" << kAppVersion << "\""
              << ",\"hostname\":\"" << json_escape(hostname_) << "\""
              << ",\"root\":\"" << json_escape(root_name_) << "\""
+             << ",\"sid\":\"" << json_escape(sid_) << "\""
              << ",\"port\":" << http_port_
              << ",\"mode\":\"" << security_mode_name(security_mode_) << "\""
              << ",\"requires_pin\":"

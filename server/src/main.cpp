@@ -302,6 +302,17 @@ int main(int argc, char** argv) {
     const bool color = ::isatty(STDOUT_FILENO) != 0 && !cfg.no_color;
     const Paint paint{color};
 
+    // Fail-closed CSPRNG startup self-test (W1 contracts §2): before the
+    // banner, PIN, QR or any server socket — no entropy, no start.
+    {
+        std::array<uint8_t, 32> entropy_probe{};
+        if (!csprng_bytes(entropy_probe)) {
+            std::cerr << paint.red("error: ")
+                      << "CSPRNG unavailable; refusing to start\n";
+            return 1;
+        }
+    }
+
     if (!cfg.quiet && !cfg.json_logs && !cfg.no_banner) {
         print_banner(paint);
     }
@@ -315,10 +326,19 @@ int main(int argc, char** argv) {
 
     Logger logger(cfg.log_level, cfg.json_logs, color, cfg.quiet);
     AuthManager auth(cfg.security_mode, cfg.custom_pin);
+    if (!auth.entropy_ok()) {
+        std::cerr << paint.red("error: ") << "CSPRNG unavailable; refusing to start\n";
+        return 1;
+    }
     const std::string hostname = local_hostname();
     std::vector<LanInterface> interfaces = discover_lan_interfaces();
 
     HttpServer server(cfg, vfs, auth, logger, interfaces, hostname);
+    if (!server.router().identity_ok()) {
+        // Router could not mint its instance_id (CSPRNG failure, §1/§2).
+        std::cerr << paint.red("error: ") << "CSPRNG unavailable; refusing to start\n";
+        return 1;
+    }
     const auto startup_started = std::chrono::steady_clock::now();
     auto start_res = server.start();
     if (!start_res) {
@@ -337,7 +357,8 @@ int main(int argc, char** argv) {
     if (cfg.enable_discovery) {
         discovery = std::make_unique<DiscoveryService>(cfg.discovery_port, cfg.port, primary_ip,
                                                        hostname, vfs.root_name(),
-                                                       cfg.security_mode, logger);
+                                                       cfg.security_mode, server.router().sid(),
+                                                       logger);
         if (!discovery->start()) {
             discovery.reset();
         }

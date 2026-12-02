@@ -18,6 +18,7 @@ public:
                      std::string hostname,
                      std::string root_name,
                      SecurityMode security_mode,
+                     std::string sid,
                      Logger& logger);
     ~DiscoveryService();
 
@@ -37,6 +38,7 @@ private:
     std::string hostname_;
     std::string root_name_;
     SecurityMode security_mode_;
+    std::string sid_;
     Logger& logger_;
     std::atomic<bool> running_{false};
     std::thread thread_;
