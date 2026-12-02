@@ -7,8 +7,11 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <deque>
 #include <fcntl.h>
+#include <iomanip>
+#include <limits>
 #include <sstream>
 #include <unistd.h>
 
@@ -22,6 +25,10 @@ inline constexpr size_t kMaxSearchVisited = 8000;
 inline constexpr int kMaxSearchDepth = 8;
 inline constexpr size_t kMaxPreviewBytes = 256 * 1024;
 inline constexpr size_t kMaxUploadChunk = 64 * 1024;
+// W8-5 transfer deadlines: an upload may take at least kMinUploadDeadlineSec,
+// plus its Content-Length worth of bytes at a floor rate of 16 KiB/s.
+inline constexpr uint64_t kMinUploadBytesPerSec = 16 * 1024;
+inline constexpr int64_t kMinUploadDeadlineSec = 60;
 // PARTIAL single-source (W1 contracts §6): this is the ONE router-side session
 // TTL, used by BOTH GET /api/info (session_ttl_sec) and the /api/auth +
 // /api/pair Set-Cookie Max-Age. It MUST match AuthManager::kSessionTtl (24h).
@@ -203,6 +210,106 @@ inline constexpr int64_t kPairTicketTtlSec = 300;
 
 [[nodiscard]] bool method_is(const HttpRequest& req, std::string_view method) {
     return req.method == method;
+}
+
+[[nodiscard]] std::string_view trim_sv(std::string_view s) {
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.remove_suffix(1);
+    return s;
+}
+
+// If-None-Match (RFC 9110 §13.1.2): the header is a comma-separated list of
+// entity-tags; a weak "W/" prefix is stripped for the weak comparison this
+// header uses, and "*" matches any current representation.
+[[nodiscard]] bool etag_list_matches(std::string_view header, std::string_view etag) {
+    size_t pos = 0;
+    while (pos <= header.size()) {
+        const size_t comma = header.find(',', pos);
+        std::string_view token =
+            trim_sv(header.substr(pos, comma == std::string_view::npos
+                                           ? std::string_view::npos
+                                           : comma - pos));
+        if (token.starts_with("W/")) token = trim_sv(token.substr(2));
+        if (token == "*" || token == etag) return true;
+        if (comma == std::string_view::npos) break;
+        pos = comma + 1;
+    }
+    return false;
+}
+
+// Parses an IMF-fixdate ("Sun, 06 Nov 1994 08:49:37 GMT", RFC 9110 §5.6.7)
+// into epoch seconds. Returns nullopt for anything else.
+[[nodiscard]] std::optional<int64_t> parse_imf_fixdate(std::string_view value) {
+    const std::string text(value);
+    std::istringstream iss(text);
+    std::tm tm{};
+    iss >> std::get_time(&tm, "%a, %d %b %Y %H:%M:%S GMT");
+    if (iss.fail()) return std::nullopt;
+    return static_cast<int64_t>(::timegm(&tm));
+}
+
+[[nodiscard]] bool all_digits(std::string_view s) {
+    return !s.empty() &&
+           std::all_of(s.begin(), s.end(), [](char c) { return c >= '0' && c <= '9'; });
+}
+
+// Decimal parse that saturates instead of failing on overflow, so an absurd
+// range start still compares correctly against the file size.
+[[nodiscard]] uint64_t parse_u64_saturating(std::string_view s) {
+    uint64_t value = 0;
+    for (const char c : s) {
+        const uint64_t digit = static_cast<uint64_t>(c - '0');
+        if (value > (std::numeric_limits<uint64_t>::max() - digit) / 10) {
+            return std::numeric_limits<uint64_t>::max();
+        }
+        value = value * 10 + digit;
+    }
+    return value;
+}
+
+struct RangeDecision {
+    enum class Kind { Ignore, Use, Unsatisfiable };
+    Kind kind{Kind::Ignore};
+    ByteRange range{};
+};
+
+// Range classification (RFC 9110 §14): a header that is syntactically
+// unparseable, multi-range, or carries an unknown range unit is IGNORED and
+// the full representation is served (200). Only a syntactically valid single
+// byte-range that cannot be satisfied (start at or past EOF, or any range on
+// an empty file) is Unsatisfiable -> 416.
+[[nodiscard]] RangeDecision classify_range(std::string_view header, uint64_t file_size) {
+    const std::string_view h = trim_sv(header);
+    const size_t eq = h.find('=');
+    if (eq == std::string_view::npos) return {};
+    if (lower(trim_sv(h.substr(0, eq))) != "bytes") return {};  // Unknown unit: ignore.
+    const std::string_view spec = trim_sv(h.substr(eq + 1));
+    if (spec.find(',') != std::string_view::npos) return {};  // Multi-range: ignore.
+
+    if (auto parsed = parse_single_byte_range(header, file_size)) {
+        return {RangeDecision::Kind::Use, *parsed};
+    }
+    // The strict parser rejected it. Decide 416 vs ignore by syntax: the spec
+    // must be exactly <digits?>-<digits?> with at least one side present.
+    const size_t dash = spec.find('-');
+    if (dash == std::string_view::npos) return {};
+    if (spec.find('-', dash + 1) != std::string_view::npos) return {};
+    const std::string_view first = trim_sv(spec.substr(0, dash));
+    const std::string_view last = trim_sv(spec.substr(dash + 1));
+    if (first.empty() && last.empty()) return {};
+    if ((!first.empty() && !all_digits(first)) || (!last.empty() && !all_digits(last))) {
+        return {};
+    }
+    if (first.empty()) return {};  // Suffix form: a failed parse here means a
+                                    // zero suffix length — not a 416 case.
+    const uint64_t start = parse_u64_saturating(first);
+    if (!last.empty() && parse_u64_saturating(last) < start) {
+        return {};  // last < first is invalid, not merely unsatisfiable.
+    }
+    if (file_size == 0 || start >= file_size) {
+        return {RangeDecision::Kind::Unsatisfiable, {}};
+    }
+    return {};
 }
 
 }  // namespace
@@ -1087,14 +1194,28 @@ HttpResponse Router::handle_file(const HttpRequest& req, const RequestContext& c
     OpenedFile file = std::move(*file_res);
 
     const std::string etag = make_etag(file.size, file.modified_ms);
-    if (auto inm = req.header("if-none-match")) {
-        if (*inm == etag || *inm == "*") {
-            HttpResponse res;
-            res.status = 304;
-            res.omit_content_length = true;
-            res.set_header("ETag", etag);
-            res.set_header("Cache-Control", "private, max-age=0, must-revalidate");
-            return res;
+    auto make_not_modified = [&]() {
+        HttpResponse res;
+        res.status = 304;
+        res.omit_content_length = true;
+        res.set_header("ETag", etag);
+        res.set_header("Cache-Control", "private, max-age=0, must-revalidate");
+        return res;
+    };
+    // W8-6 conditionals: If-None-Match is a list with weak comparison and
+    // takes precedence; If-Modified-Since is evaluated only in its absence
+    // (RFC 9110 §13.2.2).
+    const auto inm = req.header("if-none-match");
+    if (inm && etag_list_matches(*inm, etag)) {
+        return make_not_modified();
+    }
+    if (!inm) {
+        if (auto ims = req.header("if-modified-since")) {
+            if (auto since = parse_imf_fixdate(*ims)) {
+                if (file.modified_ms / 1000 <= *since) {
+                    return make_not_modified();
+                }
+            }
         }
     }
 
@@ -1113,16 +1234,21 @@ HttpResponse Router::handle_file(const HttpRequest& req, const RequestContext& c
             range_allowed = (*if_range == etag);
         }
         if (range_allowed) {
-            auto range = parse_single_byte_range(*range_header, file.size);
-            if (!range) {
-                HttpResponse res = json_error(416, "RANGE_NOT_SATISFIABLE", "Requested range is not valid");
+            // W8-6: unparseable / multi-range / unknown-unit Range headers
+            // are ignored (200 full body); only a syntactically valid but
+            // unsatisfiable single range earns a 416.
+            const RangeDecision decision = classify_range(*range_header, file.size);
+            if (decision.kind == RangeDecision::Kind::Unsatisfiable) {
+                HttpResponse res = json_error(416, "RANGE_NOT_SATISFIABLE", "Requested range is not satisfiable");
                 res.set_header("Content-Range", "bytes */" + std::to_string(file.size));
                 return res;
             }
-            offset = range->start;
-            length = range->end - range->start + 1;
-            status = 206;
-            has_range = true;
+            if (decision.kind == RangeDecision::Kind::Use) {
+                offset = decision.range.start;
+                length = decision.range.end - decision.range.start + 1;
+                status = 206;
+                has_range = true;
+            }
         }
     }
 
@@ -1232,7 +1358,17 @@ HttpResponse Router::handle_upload(const HttpRequest& req,
     }
     const std::string filename = name_it->second;
 
-    auto upload_res = vfs_.begin_atomic_upload(dir, filename);
+    // W8 upload overwrite policy (documented API change): an upload whose
+    // target already exists is refused with 409 ALREADY_EXISTS unless the
+    // client passes overwrite=1, in which case the current atomic replace
+    // behaviour applies. The flag is threaded into the VFS, which enforces
+    // it at commit time (no TOCTOU window); a refusal surfaces either from
+    // begin_atomic_upload (existing directory / early check) or from
+    // AtomicUpload::commit(), both as ErrorCode::AlreadyExists, and both are
+    // mapped to 409 below / by the generic error mapping.
+    const bool allow_overwrite = params.contains("overwrite") && params.at("overwrite") == "1";
+
+    auto upload_res = vfs_.begin_atomic_upload(dir, filename, allow_overwrite);
     if (!upload_res) {
         log_vfs_denial(client_ip, dir + "/" + filename, upload_res.error());
         return json_error(status_for_error(upload_res.error().code),
@@ -1241,6 +1377,20 @@ HttpResponse Router::handle_upload(const HttpRequest& req,
                           true);
     }
     SafeVfs::AtomicUpload upload = std::move(*upload_res);
+
+    // W8-5 upload deadline: max(60 s, content_length at 16 KiB/s). On expiry
+    // the handler returns 408 and `upload` goes out of scope uncommitted, so
+    // the staging file cleans itself up.
+    const auto upload_started = std::chrono::steady_clock::now();
+    const int64_t upload_deadline_sec =
+        std::max<int64_t>(kMinUploadDeadlineSec,
+                          static_cast<int64_t>((req.content_length + kMinUploadBytesPerSec - 1) /
+                                               kMinUploadBytesPerSec));
+    auto upload_expired = [&]() {
+        return std::chrono::duration_cast<std::chrono::seconds>(
+                   std::chrono::steady_clock::now() - upload_started)
+                   .count() > upload_deadline_sec;
+    };
 
     uint64_t remaining = req.content_length;
     bool extra_leftover = false;
@@ -1260,6 +1410,9 @@ HttpResponse Router::handle_upload(const HttpRequest& req,
 
     std::array<uint8_t, kMaxUploadChunk> buffer{};
     while (remaining > 0) {
+        if (upload_expired()) {
+            return json_error(408, "UPLOAD_TIMEOUT", "Upload exceeded its time budget", true);
+        }
         const size_t want = static_cast<size_t>(
             std::min<uint64_t>(remaining, buffer.size()));
         auto recv_res = recv_some_timeout(client_fd, std::span<uint8_t>(buffer.data(), want), 30000);
@@ -1283,6 +1436,11 @@ HttpResponse Router::handle_upload(const HttpRequest& req,
     req.body_consumed = true;
     auto commit_res = upload.commit();
     if (!commit_res) {
+        // Overwrite-policy refusal (W8): the VFS reports an existing target
+        // with ErrorCode::AlreadyExists — surface it as 409, not a 500.
+        if (commit_res.error().code == ErrorCode::AlreadyExists) {
+            return json_error(409, "ALREADY_EXISTS", commit_res.error().message, true);
+        }
         return json_error(500, "COMMIT_FAILED", commit_res.error().message, true);
     }
 
@@ -1373,6 +1531,10 @@ HttpResponse Router::handle_rename(const HttpRequest& req,
         return json_error(400, "NAME_REQUIRED", "New name is required");
     }
 
+    // W8: rename has NO overwrite parameter — an existing destination is a
+    // hard 409. The VFS reports it as ErrorCode::AlreadyExists (renameat2
+    // RENAME_NOREPLACE), which the generic mapping below turns into
+    // 409 {"code":"ALREADY_EXISTS"}.
     auto result = vfs_.rename_entry(path_it->second, name_it->second);
     if (!result) {
         log_vfs_denial("", path_it->second, result.error());

@@ -199,6 +199,10 @@ curl -H 'Range: bytes=0-1023' "$BASE/api/file?path=/Photos/Aurora.png"
 
 Add `download=1` to force an attachment. Active content (HTML/SVG/JS) is always sent as an attachment.
 
+**Range policy:** a syntactically invalid `Range` header (e.g. `Range: bananas`) is ignored — the server returns `200` with the full body. A syntactically valid range that cannot be satisfied for the file (e.g. a start beyond end-of-file) returns `416 RANGE_NOT_SATISFIABLE` with `Content-Range: bytes */<size>`.
+
+**Conditional requests:** `If-None-Match` is supported on file downloads. The value may be the exact `ETag`, `*`, a comma-separated list of ETags, or the weak form `W/<etag>`; any match returns `304` with no body. `If-None-Match` takes precedence; when it is absent, `If-Modified-Since` is honored instead: a date at or after the file's `Last-Modified` time also returns `304`.
+
 ### `GET /api/preview?path=/notes.txt`
 
 Returns up to 512 KiB of UTF-8 text for textual MIME types.
@@ -224,6 +228,8 @@ curl -X PUT "$BASE/api/file?path=/Documents&name=brief.pdf" \
 { "ok": true, "name": "brief.pdf", "path": "/Documents/brief.pdf", "size": 24810 }
 ```
 
+**Overwrite policy:** uploads never silently replace an existing file. If the target name already exists, the upload fails with `409 ALREADY_EXISTS` and the existing file is left untouched. To replace it deliberately, append `&overwrite=1` to the query string; the new content is then committed atomically (still via the staging file) and `201` is returned.
+
 ### `POST /api/mkdir`
 
 ```bash
@@ -247,6 +253,8 @@ curl -X POST "$BASE/api/rename" -H "$AUTH" -H 'X-AegisLAN: 1' \
 ```json
 { "ok": true, "path": "/Invoices/old.pdf", "name": "2026-01.pdf" }
 ```
+
+Rename is no-replace: if `name` already exists in the same folder, the request fails with `409 ALREADY_EXISTS` and both entries are left unchanged.
 
 ### `DELETE /api/entry?path=/Invoices/old.pdf&confirm=1`
 
@@ -291,8 +299,8 @@ Returns an SVG QR code containing the primary LAN URL (`image/svg+xml`, `Cache-C
 | --- | --- |
 | `200` / `201` | Success |
 | `206` | Partial content |
-| `304` | ETag matched |
-| `400` | Malformed path, JSON or range |
+| `304` | Conditional request matched (`If-None-Match` / `If-Modified-Since`) |
+| `400` | Malformed path or JSON (an invalid `Range` header is ignored, not an error) |
 | `401` | PIN or session required / invalid |
 | `403` | CSRF, traversal, symlink, hidden entry, read-only mode |
 | `404` | Entry not found (hidden entries deliberately look absent) |
@@ -304,7 +312,7 @@ Returns an SVG QR code containing the primary LAN URL (`image/svg+xml`, `Cache-C
 | `429` | Rate limited; honor `Retry-After` |
 | `503` | Authentication unavailable (CSPRNG failure; fails closed) |
 
-Common `code` values: `BAD_PIN`, `UNAUTHORIZED`, `CSRF_BLOCKED`, `BAD_HOST`, `RATE_LIMITED`, `PATH_TRAVERSAL`, `SYMLINK_BLOCKED`, `HIDDEN_BLOCKED`, `PAYLOAD_TOO_LARGE`, `READ_ONLY`, `CONFIRM_REQUIRED`, `SERVER_MISMATCH`, `PAIR_TICKET_INVALID`, `AUTH_UNAVAILABLE`.
+Common `code` values: `BAD_PIN`, `UNAUTHORIZED`, `CSRF_BLOCKED`, `BAD_HOST`, `RATE_LIMITED`, `PATH_TRAVERSAL`, `SYMLINK_BLOCKED`, `HIDDEN_BLOCKED`, `PAYLOAD_TOO_LARGE`, `READ_ONLY`, `CONFIRM_REQUIRED`, `ALREADY_EXISTS`, `RANGE_NOT_SATISFIABLE`, `SERVER_MISMATCH`, `PAIR_TICKET_INVALID`, `AUTH_UNAVAILABLE`.
 
 ## Security headers
 

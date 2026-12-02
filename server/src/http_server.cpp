@@ -125,6 +125,29 @@ void HttpServer::enqueue(int fd, std::string ip) {
     {
         std::lock_guard lock(queue_mutex_);
         if (queue_.size() >= kMaxQueue) {
+            // W8 (Seat 1 High): a full queue used to close the connection
+            // silently, which clients read as a dropped server. Best-effort
+            // raw 503 with Retry-After before closing; MSG_NOSIGNAL so this
+            // write can never raise SIGPIPE, and all errors are ignored.
+            static constexpr std::string_view kBusyBody =
+                "{\"ok\":false,\"error\":\"Server busy, retry shortly\",\"code\":\"QUEUE_FULL\"}";
+            std::string busy = "HTTP/1.1 503 Service Unavailable\r\n"
+                               "Content-Type: application/json; charset=utf-8\r\n"
+                               "Retry-After: 1\r\n"
+                               "Content-Length: " +
+                               std::to_string(kBusyBody.size()) +
+                               "\r\nConnection: close\r\n\r\n";
+            busy.append(kBusyBody);
+            size_t sent = 0;
+            while (sent < busy.size()) {
+                const ssize_t n = ::send(fd, busy.data() + sent, busy.size() - sent, MSG_NOSIGNAL);
+                if (n > 0) {
+                    sent += static_cast<size_t>(n);
+                    continue;
+                }
+                if (n < 0 && errno == EINTR) continue;
+                break;
+            }
             ::close(fd);
             stats_.blocked.fetch_add(1, std::memory_order_relaxed);
             return;
@@ -387,9 +410,27 @@ bool HttpServer::write_response(int client_fd, HttpResponse& res, bool keep_aliv
 
     if (res.is_file) {
         if (!res.file_fd.valid()) return false;
+        // W8-5 download deadline: max(120 s, file_length at 32 KiB/s). The
+        // budget is derived from the response's own length here (HttpResponse
+        // lives in http_types.hpp, outside this seat's files), so in-memory
+        // responses are unaffected. On expiry we stop sending and return
+        // false, which closes the connection.
+        static constexpr uint64_t kMinDownloadBytesPerSec = 32 * 1024;
+        static constexpr int64_t kMinDownloadDeadlineSec = 120;
+        const int64_t download_deadline_sec =
+            std::max<int64_t>(kMinDownloadDeadlineSec,
+                              static_cast<int64_t>((res.file_length + kMinDownloadBytesPerSec - 1) /
+                                                   kMinDownloadBytesPerSec));
+        const auto download_started = std::chrono::steady_clock::now();
+        auto download_expired = [&]() {
+            return std::chrono::duration_cast<std::chrono::seconds>(
+                       std::chrono::steady_clock::now() - download_started)
+                       .count() > download_deadline_sec;
+        };
         off_t offset = static_cast<off_t>(res.file_offset);
         uint64_t remaining = res.file_length;
         while (remaining > 0) {
+            if (download_expired()) return false;
             const size_t chunk = static_cast<size_t>(
                 std::min<uint64_t>(remaining, 1ULL << 30));
             const ssize_t n = ::sendfile(client_fd, res.file_fd.get(), &offset, chunk);

@@ -254,6 +254,75 @@ ok "unknown Host header rejected"
 expect_status 200 -H "Host: 127.0.0.1:$PORT" "$BASE/api/health"
 ok "LAN Host header accepted"
 
+# --- W8 Seat C: upload overwrite policy, rename NOREPLACE, Range policy,
+# and conditional requests (ETag / If-Modified-Since). ---
+
+expect_status 201 -X PUT "$BASE/api/file?path=/newdir&name=collide.txt" \
+    -H "$AUTH" -H 'X-AegisLAN: 1' -H 'Content-Type: application/octet-stream' \
+    --data-binary 'version one'
+ok "upload collide.txt (first version)"
+
+expect_status 409 -X PUT "$BASE/api/file?path=/newdir&name=collide.txt" \
+    -H "$AUTH" -H 'X-AegisLAN: 1' -H 'Content-Type: application/octet-stream' \
+    --data-binary 'version two'
+grep -q '"code":"ALREADY_EXISTS"' "$BODY" || fail "duplicate upload did not return ALREADY_EXISTS"
+ok "duplicate upload rejected with 409 ALREADY_EXISTS"
+
+expect_status 200 "$BASE/api/file?path=/newdir/collide.txt"
+[[ "$(cat "$BODY")" == "version one" ]] || fail "rejected upload changed the original content"
+ok "rejected upload left the original content intact"
+
+expect_status 201 -X PUT "$BASE/api/file?path=/newdir&name=collide.txt&overwrite=1" \
+    -H "$AUTH" -H 'X-AegisLAN: 1' -H 'Content-Type: application/octet-stream' \
+    --data-binary 'version two'
+ok "upload with overwrite=1 accepted"
+
+expect_status 200 "$BASE/api/file?path=/newdir/collide.txt"
+[[ "$(cat "$BODY")" == "version two" ]] || fail "overwrite=1 did not update the content"
+ok "overwrite=1 updated the content (download matches)"
+
+expect_status 201 -X PUT "$BASE/api/file?path=/newdir&name=rename-src.txt" \
+    -H "$AUTH" -H 'X-AegisLAN: 1' -H 'Content-Type: application/octet-stream' \
+    --data-binary 'rename source'
+expect_status 201 -X PUT "$BASE/api/file?path=/newdir&name=rename-dst.txt" \
+    -H "$AUTH" -H 'X-AegisLAN: 1' -H 'Content-Type: application/octet-stream' \
+    --data-binary 'rename destination'
+expect_status 409 -X POST "$BASE/api/rename" -H "$AUTH" -H 'X-AegisLAN: 1' \
+    -H 'Content-Type: application/json' \
+    --data-binary '{"path":"/newdir/rename-src.txt","name":"rename-dst.txt"}'
+grep -q '"code":"ALREADY_EXISTS"' "$BODY" || fail "rename onto existing did not return ALREADY_EXISTS"
+ok "rename onto an existing name rejected with 409"
+
+expect_status 200 -H "$AUTH" "$BASE/api/list?path=/newdir"
+grep -q 'rename-src.txt' "$BODY" || fail "rename source missing after rejected rename"
+grep -q 'rename-dst.txt' "$BODY" || fail "rename destination missing after rejected rename"
+ok "rejected rename left both entries in place"
+
+expect_status 200 -H 'Range: bananas' "$BASE/api/file?path=/hello.txt"
+[[ "$(cat "$BODY")" == "hello from aegislan" ]] || fail "garbage Range did not return the full body"
+ok "garbage Range header ignored: 200 with the full body"
+
+expect_status 416 -H 'Range: bytes=99999-' "$BASE/api/file?path=/hello.txt"
+ok "valid but unsatisfiable Range returns 416"
+
+expect_status 200 "$BASE/api/file?path=/hello.txt"
+ETAG="$(grep -i '^etag:' "$HEADERS" | head -1 | tr -d '\r' | cut -d' ' -f2)"
+[[ -n "$ETAG" ]] || fail "file response did not carry an ETag"
+ok "file response carries an ETag ($ETAG)"
+
+expect_status 304 -H "If-None-Match: $ETAG" "$BASE/api/file?path=/hello.txt"
+ok "If-None-Match with the exact ETag returns 304"
+
+expect_status 304 -H "If-None-Match: W/$ETAG" "$BASE/api/file?path=/hello.txt"
+ok "If-None-Match with the weak form W/<etag> returns 304"
+
+expect_status 304 -H "If-None-Match: \"00000000-0\", $ETAG" "$BASE/api/file?path=/hello.txt"
+ok "If-None-Match with a list containing the ETag returns 304"
+
+expect_status 304 -H 'If-Modified-Since: Wed, 01 Jan 2042 00:00:00 GMT' \
+    "$BASE/api/file?path=/hello.txt"
+ok "If-Modified-Since with a future date returns 304"
+
 # --- Server restart: sessions are in-memory and instance_id is per-process,
 # so a restart must invalidate old tokens, mint a fresh instance_id, and still
 # accept a fresh PIN auth on the same port with the same arguments. ---

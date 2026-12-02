@@ -37,10 +37,17 @@ struct FolderSummary {
 
 class SafeVfs {
 public:
+    // Hard cap on entries collected by a single list_directory() call.
+    // Deliberately one more than the router's display limit (10000) so the
+    // router can still tell a capped listing apart from a complete one and
+    // set its `truncated` flag honestly.
+    static constexpr size_t kMaxListEntries = 10001;
+
     class AtomicUpload {
     public:
         AtomicUpload() = default;
-        AtomicUpload(UniqueFd parent_fd, UniqueFd tmp_fd, std::string tmp_name, std::string target_name);
+        AtomicUpload(UniqueFd parent_fd, UniqueFd tmp_fd, std::string tmp_name, std::string target_name,
+                     bool allow_overwrite = false);
         ~AtomicUpload();
 
         AtomicUpload(const AtomicUpload&) = delete;
@@ -62,6 +69,7 @@ public:
         std::string target_name_;
         uint64_t bytes_written_{0};
         bool committed_{false};
+        bool allow_overwrite_{false};
     };
 
     [[nodiscard]] static Result<SafeVfs> create(const std::filesystem::path& root_dir,
@@ -75,10 +83,21 @@ public:
     [[nodiscard]] const std::string& root_path() const noexcept { return root_path_; }
     [[nodiscard]] const std::string& root_name() const noexcept { return root_name_; }
 
-    [[nodiscard]] Result<std::vector<FileEntry>> list_directory(std::string_view rel_path) const;
+    // Collects at most `limit` entries (default kMaxListEntries); callers
+    // detect truncation as entries.size() >= limit when the directory may
+    // hold more. compute_summary()/search inherit the bound via this path.
+    [[nodiscard]] Result<std::vector<FileEntry>> list_directory(std::string_view rel_path,
+                                                                size_t limit = kMaxListEntries) const;
     [[nodiscard]] Result<OpenedFile> open_file_for_read(std::string_view rel_path) const;
+    // allow_overwrite=false (default): committing over an existing regular
+    // file fails with ErrorCode::AlreadyExists. Symlink/directory targets
+    // are refused regardless of allow_overwrite.
     [[nodiscard]] Result<AtomicUpload> begin_atomic_upload(std::string_view dir_rel_path,
-                                                           std::string_view raw_filename) const;
+                                                           std::string_view raw_filename,
+                                                           bool allow_overwrite = false) const;
+
+    // Number of orphaned staging files removed by the create() sweep (W8-1).
+    [[nodiscard]] size_t swept_staging_files() const noexcept { return swept_staging_count_; }
     [[nodiscard]] Result<void> create_directory(std::string_view parent_rel_path,
                                                 std::string_view folder_name) const;
     [[nodiscard]] Result<void> rename_entry(std::string_view rel_path,
@@ -102,8 +121,15 @@ private:
     [[nodiscard]] Result<void> remove_dir_recursive_locked(int parent_fd,
                                                            const std::string& name,
                                                            int depth) const;
+    // W8-4 phase 1: validate a whole subtree without unlinking anything.
+    [[nodiscard]] Result<void> validate_delete_tree_locked(int dir_fd,
+                                                           int depth,
+                                                           size_t& total_entries) const;
+    // W8-1: delete orphaned staging files under dir_fd, recursively.
+    void sweep_staging_locked(int dir_fd, int depth, size_t& swept) const;
 
     UniqueFd root_fd_;
+    size_t swept_staging_count_{0};
     std::string root_path_;
     std::string root_name_;
     bool allow_hidden_{false};

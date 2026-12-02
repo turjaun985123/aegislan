@@ -279,6 +279,12 @@ void print_startup_card(const Paint& paint,
 }  // namespace
 
 int main(int argc, char** argv) {
+    // W8 (Seat 1 High): a client disconnecting mid-send must never kill the
+    // process via SIGPIPE. Ignore it at the very top of main — before any
+    // socket exists — and also block it in the signal mask set up below
+    // (belt and braces). send()/write() then fail with EPIPE instead.
+    std::signal(SIGPIPE, SIG_IGN);
+
     auto parsed = parse_cli_args(argc, argv);
     if (!parsed) {
         const bool color = ::isatty(STDOUT_FILENO) != 0 && std::getenv("NO_COLOR") == nullptr;
@@ -301,6 +307,22 @@ int main(int argc, char** argv) {
 
     const bool color = ::isatty(STDOUT_FILENO) != 0 && !cfg.no_color;
     const Paint paint{color};
+
+    // W8: block SIGINT/SIGTERM/SIGPIPE in the main thread BEFORE the
+    // HttpServer (and therefore its worker threads) is constructed and
+    // started, so every worker inherits the blocked mask and termination is
+    // delivered only through the signalfd created from this same mask just
+    // before server.run(). (Previously the mask was set after start(), so
+    // workers ran with these signals unblocked.)
+    sigset_t mask;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGINT);
+    sigaddset(&mask, SIGTERM);
+    sigaddset(&mask, SIGPIPE);
+    if (::pthread_sigmask(SIG_BLOCK, &mask, nullptr) != 0) {
+        std::cerr << paint.red("error: ") << "unable to block termination signals\n";
+        return 1;
+    }
 
     // Fail-closed CSPRNG startup self-test (W1 contracts §2): before the
     // banner, PIN, QR or any server socket — no entropy, no start.
@@ -412,14 +434,8 @@ int main(int argc, char** argv) {
                        " mode=" + std::string(security_mode_name(cfg.security_mode)));
     }
 
-    sigset_t mask;
-    sigemptyset(&mask);
-    sigaddset(&mask, SIGINT);
-    sigaddset(&mask, SIGTERM);
-    if (::pthread_sigmask(SIG_BLOCK, &mask, nullptr) != 0) {
-        std::cerr << paint.red("error: ") << "unable to block termination signals\n";
-        return 1;
-    }
+    // The signal mask itself was installed near the top of main (before the
+    // server was constructed); here we only create the signalfd from it.
     const int signal_fd = ::signalfd(-1, &mask, SFD_CLOEXEC);
     if (signal_fd < 0) {
         std::cerr << paint.red("error: ") << "unable to create signalfd\n";

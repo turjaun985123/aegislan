@@ -2,12 +2,18 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
+
+#ifndef RENAME_NOREPLACE
+#define RENAME_NOREPLACE (1U << 0)
+#endif
 
 namespace aegislan {
 
@@ -16,6 +22,11 @@ namespace {
 inline constexpr std::string_view kTmpPrefix = ".aegislan_tmp_";
 inline constexpr size_t kMaxPathDepth = 64;
 inline constexpr size_t kMaxPathLength = 2048;
+// W8-1: staging-name random suffix entropy (16 bytes -> 32 hex chars).
+inline constexpr size_t kStagingRandomBytes = 16;
+inline constexpr int kStagingCreateAttempts = 8;
+// W8-4: hard bound on entries in a single recursive delete.
+inline constexpr size_t kMaxDeleteEntries = 100000;
 
 [[nodiscard]] int hex_val(char c) noexcept {
     if (c >= '0' && c <= '9') return c - '0';
@@ -51,16 +62,47 @@ inline constexpr size_t kMaxPathLength = 2048;
     return name.starts_with(kTmpPrefix);
 }
 
+// W8-2: renameat2(RENAME_NOREPLACE) so the destination-exists check and the
+// rename are a single atomic operation (closes the check-then-rename TOCTOU
+// window). Returns 0 on success or the errno value on failure.
+// If renameat2 is unavailable at runtime (ENOSYS), falls back to plain
+// renameat(); in that fallback the caller MUST already have verified the
+// destination does not exist (both call sites do), so the only loss is the
+// race window on such kernels — noted here per W8-2.
+[[nodiscard]] int rename_noreplace(int old_dirfd, const char* old_name,
+                                   int new_dirfd, const char* new_name) {
+    static std::atomic<bool> renameat2_unsupported{false};
+#ifdef SYS_renameat2
+    if (!renameat2_unsupported.load(std::memory_order_relaxed)) {
+        if (::syscall(SYS_renameat2, old_dirfd, old_name, new_dirfd, new_name,
+                      static_cast<unsigned int>(RENAME_NOREPLACE)) == 0) {
+            return 0;
+        }
+        const int err = errno;
+        if (err != ENOSYS) {
+            return err;
+        }
+        renameat2_unsupported.store(true, std::memory_order_relaxed);
+    }
+#endif
+    if (::renameat(old_dirfd, old_name, new_dirfd, new_name) == 0) {
+        return 0;
+    }
+    return errno;
+}
+
 }  // namespace
 
 SafeVfs::AtomicUpload::AtomicUpload(UniqueFd parent_fd,
                                     UniqueFd tmp_fd,
                                     std::string tmp_name,
-                                    std::string target_name)
+                                    std::string target_name,
+                                    bool allow_overwrite)
     : parent_fd_(std::move(parent_fd)),
       tmp_fd_(std::move(tmp_fd)),
       tmp_name_(std::move(tmp_name)),
-      target_name_(std::move(target_name)) {}
+      target_name_(std::move(target_name)),
+      allow_overwrite_(allow_overwrite) {}
 
 SafeVfs::AtomicUpload::~AtomicUpload() {
     abort();
@@ -72,7 +114,8 @@ SafeVfs::AtomicUpload::AtomicUpload(AtomicUpload&& other) noexcept
       tmp_name_(std::move(other.tmp_name_)),
       target_name_(std::move(other.target_name_)),
       bytes_written_(other.bytes_written_),
-      committed_(other.committed_) {
+      committed_(other.committed_),
+      allow_overwrite_(other.allow_overwrite_) {
     other.committed_ = true;
 }
 
@@ -85,6 +128,7 @@ SafeVfs::AtomicUpload& SafeVfs::AtomicUpload::operator=(AtomicUpload&& other) no
         target_name_ = std::move(other.target_name_);
         bytes_written_ = other.bytes_written_;
         committed_ = other.committed_;
+        allow_overwrite_ = other.allow_overwrite_;
         other.committed_ = true;
     }
     return *this;
@@ -116,7 +160,9 @@ Result<void> SafeVfs::AtomicUpload::commit() {
     }
     // Check target is not an existing symlink or directory right before atomic rename
     struct stat st{};
+    bool target_exists = false;
     if (::fstatat(parent_fd_.get(), target_name_.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0) {
+        target_exists = true;
         if (S_ISLNK(st.st_mode)) {
             abort();
             return make_error(ErrorCode::SymlinkBlocked, "Refusing to overwrite symbolic link");
@@ -125,16 +171,52 @@ Result<void> SafeVfs::AtomicUpload::commit() {
             abort();
             return make_error(ErrorCode::AlreadyExists, "Target is an existing directory");
         }
+        if (!S_ISREG(st.st_mode)) {
+            abort();
+            return make_error(ErrorCode::Forbidden, "Refusing to overwrite special file");
+        }
+        // W8-2: an existing regular file is refused unless the caller opted
+        // in to overwrite at begin_atomic_upload() time. With
+        // RENAME_NOREPLACE below this is also enforced atomically.
+        if (!allow_overwrite_) {
+            abort();
+            return make_error(ErrorCode::AlreadyExists, "Target file already exists");
+        }
     }
 
-    tmp_fd_.reset();
-    if (::renameat(parent_fd_.get(), tmp_name_.c_str(),
-                   parent_fd_.get(), target_name_.c_str()) != 0) {
+    // W8-7 durability: flush the staging file's data to storage BEFORE the
+    // rename, so a crash cannot leave a committed name pointing at lost
+    // data. fdatasync failure is a commit failure: abort, no rename.
+    if (::fdatasync(tmp_fd_.get()) != 0) {
         const int err = errno;
         abort();
-        return std::unexpected(map_errno(err, "upload commit"));
+        return std::unexpected(map_errno(err, "upload commit fdatasync"));
+    }
+    tmp_fd_.reset();
+
+    int rename_err = 0;
+    if (allow_overwrite_ && target_exists) {
+        // Caller-requested replacement: plain atomic renameat is the
+        // intended semantics (rename(2) replaces a regular file atomically).
+        if (::renameat(parent_fd_.get(), tmp_name_.c_str(),
+                       parent_fd_.get(), target_name_.c_str()) != 0) {
+            rename_err = errno;
+        }
+    } else {
+        rename_err = rename_noreplace(parent_fd_.get(), tmp_name_.c_str(),
+                                      parent_fd_.get(), target_name_.c_str());
+    }
+    if (rename_err != 0) {
+        abort();
+        // EEXIST from RENAME_NOREPLACE maps to AlreadyExists via map_errno.
+        return std::unexpected(map_errno(rename_err, "upload commit"));
     }
     committed_ = true;
+    // W8-7: fsync the parent directory so the new directory entry itself is
+    // durable. Best-effort only: the rename has already happened, so a
+    // failure here still reports success (the file is committed; only the
+    // crash-durability of its name is unguaranteed).
+    (void)::fsync(parent_fd_.get());
     return {};
 }
 
@@ -172,7 +254,69 @@ Result<SafeVfs> SafeVfs::create(const std::filesystem::path& root_dir, bool allo
     if (name.empty()) {
         name = canon_str;
     }
-    return SafeVfs(std::move(fd), canon_str, std::move(name), allow_hidden);
+    SafeVfs vfs(std::move(fd), canon_str, std::move(name), allow_hidden);
+    // W8-1: sweep orphaned staging files left behind by crashed uploads.
+    // The VFS has no logger access, so the count is exposed via
+    // swept_staging_files() for the caller/server to log.
+    size_t swept = 0;
+    vfs.sweep_staging_locked(vfs.root_fd_.get(), 0, swept);
+    vfs.swept_staging_count_ = swept;
+    return vfs;
+}
+
+// W8-1: fd-relative recursive sweep. Only regular files whose name starts
+// with the staging prefix are unlinked; subdirectories are entered through
+// the same O_NOFOLLOW openat chain as everything else (a symlinked dir
+// fails openat with ELOOP and is skipped), so confinement is unchanged.
+// Depth-bounded by kMaxPathDepth. Best-effort: individual failures are
+// ignored — a leftover staging file is harmless (listings hide the prefix
+// and path validation rejects it).
+void SafeVfs::sweep_staging_locked(int dir_fd, int depth, size_t& swept) const {
+    if (depth > static_cast<int>(kMaxPathDepth)) {
+        return;
+    }
+    UniqueFd dup_for_dir(::fcntl(dir_fd, F_DUPFD_CLOEXEC, 0));
+    if (!dup_for_dir.valid()) {
+        return;
+    }
+    UniqueDir dir(::fdopendir(dup_for_dir.get()));
+    if (!dir) {
+        return;
+    }
+    (void)dup_for_dir.release();
+
+    std::vector<std::string> subdirs;
+    while (true) {
+        errno = 0;
+        const struct dirent* ent = ::readdir(dir.get());
+        if (ent == nullptr) {
+            break;
+        }
+        const std::string_view name(ent->d_name);
+        if (name == "." || name == "..") {
+            continue;
+        }
+        struct stat st{};
+        if (::fstatat(dir_fd, ent->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            continue;
+        }
+        if (S_ISREG(st.st_mode) && is_internal_temp_name(name)) {
+            if (::unlinkat(dir_fd, ent->d_name, 0) == 0) {
+                ++swept;
+            }
+        } else if (S_ISDIR(st.st_mode)) {
+            subdirs.emplace_back(name);
+        }
+    }
+    dir.reset();
+
+    for (const auto& sub : subdirs) {
+        UniqueFd sub_fd(::openat(dir_fd, sub.c_str(),
+                                 O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+        if (sub_fd.valid()) {
+            sweep_staging_locked(sub_fd.get(), depth + 1, swept);
+        }
+    }
 }
 
 Result<std::string> SafeVfs::percent_decode_strict(std::string_view input) {
@@ -318,7 +462,8 @@ Result<UniqueFd> SafeVfs::open_dir_chain(std::span<const std::string> segments) 
     return cur;
 }
 
-Result<std::vector<FileEntry>> SafeVfs::list_directory(std::string_view rel_path) const {
+Result<std::vector<FileEntry>> SafeVfs::list_directory(std::string_view rel_path,
+                                                      size_t limit) const {
     auto segs = split_and_validate(rel_path, false);
     if (!segs) return std::unexpected(segs.error());
 
@@ -379,6 +524,14 @@ Result<std::vector<FileEntry>> SafeVfs::list_directory(std::string_view rel_path
             .modified_ms = stat_mtime_ms(st),
             .mime_type = mime,
             .previewable = !is_dir && is_previewable_mime(mime)});
+        // W8-3: stop collecting (and scanning) once the cap is reached so a
+        // huge directory cannot grow this vector without bound. Callers
+        // detect the truncation as entries.size() >= limit; with the
+        // default limit (10001) the router's >10000 check keeps reporting
+        // its `truncated` flag exactly as before.
+        if (entries.size() >= limit) {
+            break;
+        }
     }
     return entries;
 }
@@ -427,7 +580,8 @@ Result<OpenedFile> SafeVfs::open_file_for_read(std::string_view rel_path) const 
 }
 
 Result<SafeVfs::AtomicUpload> SafeVfs::begin_atomic_upload(std::string_view dir_rel_path,
-                                                           std::string_view raw_filename) const {
+                                                           std::string_view raw_filename,
+                                                           bool allow_overwrite) const {
     auto clean_name = validate_single_name(raw_filename);
     if (!clean_name) return std::unexpected(clean_name.error());
 
@@ -445,19 +599,42 @@ Result<SafeVfs::AtomicUpload> SafeVfs::begin_atomic_upload(std::string_view dir_
         if (S_ISDIR(st.st_mode)) {
             return make_error(ErrorCode::AlreadyExists, "Target is an existing directory");
         }
+        if (!S_ISREG(st.st_mode)) {
+            return make_error(ErrorCode::Forbidden, "Target is a special file");
+        }
+        // W8-2: fail fast (before any bytes are uploaded) when the caller
+        // did not request overwrite; commit() re-checks atomically.
+        if (!allow_overwrite) {
+            return make_error(ErrorCode::AlreadyExists, "Target file already exists");
+        }
     }
 
-    std::array<uint8_t, 8> rnd{};
-    (void)csprng_bytes(rnd);
-    const std::string tmp_name = std::string(kTmpPrefix) + bytes_to_hex(rnd);
+    // W8-1 (M-3): the staging name must be unpredictable. If the CSPRNG
+    // fails, fail closed — never fall back to a guessable name. On the
+    // (astronomically unlikely) EEXIST collision, retry with fresh
+    // randomness up to kStagingCreateAttempts times. Nothing in the tree
+    // parses the suffix length (only the kTmpPrefix prefix is matched), so
+    // widening it to 16 bytes / 32 hex chars is safe.
+    for (int attempt = 0; attempt < kStagingCreateAttempts; ++attempt) {
+        std::array<uint8_t, kStagingRandomBytes> rnd{};
+        if (!csprng_bytes(rnd)) {
+            return make_error(ErrorCode::InternalError,
+                              "Secure random source unavailable for staging file");
+        }
+        const std::string tmp_name = std::string(kTmpPrefix) + bytes_to_hex(rnd);
 
-    UniqueFd tmp_fd(::openat(parent_fd->get(), tmp_name.c_str(),
-                             O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644));
-    if (!tmp_fd.valid()) {
-        return std::unexpected(map_errno(errno, "create staging file"));
+        UniqueFd tmp_fd(::openat(parent_fd->get(), tmp_name.c_str(),
+                                 O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644));
+        if (tmp_fd.valid()) {
+            return AtomicUpload(std::move(*parent_fd), std::move(tmp_fd), tmp_name,
+                                std::move(*clean_name), allow_overwrite);
+        }
+        if (errno != EEXIST) {
+            return std::unexpected(map_errno(errno, "create staging file"));
+        }
     }
-
-    return AtomicUpload(std::move(*parent_fd), std::move(tmp_fd), tmp_name, std::move(*clean_name));
+    return make_error(ErrorCode::AlreadyExists,
+                      "Could not allocate a unique staging file name");
 }
 
 Result<void> SafeVfs::create_directory(std::string_view parent_rel_path,
@@ -505,9 +682,80 @@ Result<void> SafeVfs::rename_entry(std::string_view rel_path, std::string_view n
         return make_error(ErrorCode::AlreadyExists, "Destination name already exists");
     }
 
-    if (::renameat(parent_fd->get(), old_name.c_str(),
-                   parent_fd->get(), clean_new->c_str()) != 0) {
-        return std::unexpected(map_errno(errno, "renameat"));
+    // W8-2: RENAME_NOREPLACE makes the destination check atomic with the
+    // rename; a destination appearing after the fstatat above now yields
+    // EEXIST -> AlreadyExists instead of silently overwriting. (On ENOSYS
+    // kernels rename_noreplace falls back to check+renameat; the fstatat
+    // check above is that fallback's check.)
+    const int rename_err = rename_noreplace(parent_fd->get(), old_name.c_str(),
+                                            parent_fd->get(), clean_new->c_str());
+    if (rename_err != 0) {
+        return std::unexpected(map_errno(rename_err, "renameat"));
+    }
+    return {};
+}
+
+// W8-4 phase 1: walk the subtree rooted at dir_fd (already opened
+// O_NOFOLLOW) and validate EVERY entry before anything is unlinked. Any
+// symlink or special file (FIFO/socket/device) anywhere in the tree fails
+// the whole delete with SymlinkBlocked, so a hostile node deep in the tree
+// can no longer leave a half-deleted directory behind (M-4). Total entries
+// are bounded by kMaxDeleteEntries.
+Result<void> SafeVfs::validate_delete_tree_locked(int dir_fd,
+                                                  int depth,
+                                                  size_t& total_entries) const {
+    if (depth > static_cast<int>(kMaxPathDepth)) {
+        return make_error(ErrorCode::BadRequest, "Directory delete depth exceeded");
+    }
+    UniqueFd dup_for_dir(::fcntl(dir_fd, F_DUPFD_CLOEXEC, 0));
+    if (!dup_for_dir.valid()) {
+        return std::unexpected(map_errno(errno, "dup subdir fd"));
+    }
+    UniqueDir dir(::fdopendir(dup_for_dir.get()));
+    if (!dir) {
+        return std::unexpected(map_errno(errno, "fdopendir delete validation"));
+    }
+    (void)dup_for_dir.release();
+
+    std::vector<std::string> subdirs;
+    while (true) {
+        errno = 0;
+        const struct dirent* ent = ::readdir(dir.get());
+        if (ent == nullptr) {
+            if (errno != 0) return std::unexpected(map_errno(errno, "readdir delete validation"));
+            break;
+        }
+        const std::string_view cname(ent->d_name);
+        if (cname == "." || cname == "..") continue;
+        if (++total_entries > kMaxDeleteEntries) {
+            return make_error(ErrorCode::PayloadTooLarge,
+                              "Directory delete exceeds maximum entry count");
+        }
+        struct stat st{};
+        if (::fstatat(dir_fd, ent->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            return std::unexpected(map_errno(errno, "fstatat delete validation"));
+        }
+        if (S_ISLNK(st.st_mode)) {
+            return make_error(ErrorCode::SymlinkBlocked,
+                              "Refusing to delete tree containing a symbolic link");
+        }
+        if (S_ISDIR(st.st_mode)) {
+            subdirs.emplace_back(cname);
+        } else if (!S_ISREG(st.st_mode)) {
+            return make_error(ErrorCode::SymlinkBlocked,
+                              "Refusing to delete tree containing a special file");
+        }
+    }
+    dir.reset();
+
+    for (const auto& sub : subdirs) {
+        UniqueFd sub_fd(::openat(dir_fd, sub.c_str(),
+                                 O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+        if (!sub_fd.valid()) {
+            return std::unexpected(map_errno(errno, "open subdir for delete validation"));
+        }
+        auto r = validate_delete_tree_locked(sub_fd.get(), depth + 1, total_entries);
+        if (!r) return r;
     }
     return {};
 }
@@ -550,6 +798,12 @@ Result<void> SafeVfs::remove_dir_recursive_locked(int parent_fd,
         if (S_ISLNK(st.st_mode)) {
             return make_error(ErrorCode::SymlinkBlocked, "Refusing to traverse symbolic link during delete");
         }
+        // W8-4: phase 1 already validated the tree, but re-check here so a
+        // node swapped in after validation is still never unlinked blind.
+        if (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode)) {
+            return make_error(ErrorCode::SymlinkBlocked,
+                              "Refusing to unlink special file during delete");
+        }
         children.emplace_back(std::string(cname), S_ISDIR(st.st_mode));
     }
     dir.reset();
@@ -591,7 +845,24 @@ Result<void> SafeVfs::delete_entry(std::string_view rel_path) const {
         return make_error(ErrorCode::SymlinkBlocked, "Refusing to delete symbolic link");
     }
     if (S_ISDIR(st.st_mode)) {
+        // W8-4 two-phase delete: validate the ENTIRE subtree first (any
+        // symlink/special file aborts with nothing unlinked), only then
+        // run the unlinking pass.
+        UniqueFd sub_fd(::openat(parent_fd->get(), target.c_str(),
+                                 O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+        if (!sub_fd.valid()) {
+            return std::unexpected(map_errno(errno, "open dir for delete validation"));
+        }
+        size_t total_entries = 0;
+        auto valid = validate_delete_tree_locked(sub_fd.get(), 0, total_entries);
+        if (!valid) return valid;
+        sub_fd.reset();
         return remove_dir_recursive_locked(parent_fd->get(), target, 0);
+    }
+    // W8-4: refuse special files (FIFO/socket/device) consistently with
+    // the read/list paths instead of unlinking them directly.
+    if (!S_ISREG(st.st_mode)) {
+        return make_error(ErrorCode::SymlinkBlocked, "Refusing to delete special file");
     }
     if (::unlinkat(parent_fd->get(), target.c_str(), 0) != 0) {
         return std::unexpected(map_errno(errno, "unlinkat"));

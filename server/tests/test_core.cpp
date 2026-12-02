@@ -245,6 +245,159 @@ void test_vfs() {
     std::filesystem::remove_all(root, ec);
 }
 
+// W8 Seat C: staging sweep on SafeVfs::create. A leftover staging file
+// (kTmpPrefix ".aegislan_tmp_" in safe_vfs.cpp) planted in a subdirectory
+// must be removed when the vault is (re-)opened, while normal files remain.
+void test_staging_sweep() {
+    using aegislan::SafeVfs;
+
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() /
+        ("aegislan-test-sweep-" + std::to_string(::getpid()));
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    std::filesystem::create_directories(root / "Sub", ec);
+    CHECK(!ec);
+    write_file(root / "Sub" / ".aegislan_tmp_deadbeef", "partial upload");
+    write_file(root / "Sub" / "keep.txt", "keep me");
+    write_file(root / "top.txt", "top level");
+
+    auto vfs_result = SafeVfs::create(root, false);
+    CHECK(vfs_result.has_value());
+    CHECK(!std::filesystem::exists(root / "Sub" / ".aegislan_tmp_deadbeef"));
+    CHECK(std::filesystem::exists(root / "Sub" / "keep.txt"));
+    CHECK(read_file(root / "Sub" / "keep.txt") == "keep me");
+    CHECK(std::filesystem::exists(root / "top.txt"));
+    if (vfs_result) {
+        auto listing = vfs_result->list_directory("/Sub");
+        CHECK(listing.has_value());
+        if (listing) {
+            bool saw_keep = false;
+            bool saw_staging = false;
+            for (const auto& entry : *listing) {
+                if (entry.name == "keep.txt") saw_keep = true;
+                if (entry.name.starts_with(".aegislan_tmp_")) saw_staging = true;
+            }
+            CHECK(saw_keep);
+            CHECK(!saw_staging);
+        }
+    }
+
+    std::filesystem::remove_all(root, ec);
+}
+
+// W8 Seat C: rename must be NOREPLACE — renaming onto an existing file is
+// an error and neither file changes.
+void test_rename_noreplace() {
+    using aegislan::ErrorCode;
+    using aegislan::SafeVfs;
+
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() /
+        ("aegislan-test-rename-" + std::to_string(::getpid()));
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    std::filesystem::create_directories(root, ec);
+    write_file(root / "a.txt", "alpha");
+    write_file(root / "b.txt", "beta");
+
+    auto vfs_result = SafeVfs::create(root, false);
+    CHECK(vfs_result.has_value());
+    if (!vfs_result) {
+        std::filesystem::remove_all(root, ec);
+        return;
+    }
+    SafeVfs vfs = std::move(*vfs_result);
+
+    expect_error(vfs.rename_entry("/a.txt", "b.txt"), ErrorCode::AlreadyExists,
+                 "rename onto existing file");
+    CHECK(std::filesystem::exists(root / "a.txt"));
+    CHECK(std::filesystem::exists(root / "b.txt"));
+    CHECK(read_file(root / "a.txt") == "alpha");
+    CHECK(read_file(root / "b.txt") == "beta");
+
+    std::filesystem::remove_all(root, ec);
+}
+
+// W8 Seat C: an atomic upload with allow_overwrite=false (the third
+// parameter Seat A adds to begin_atomic_upload) onto an existing file must
+// fail — at begin or at commit — and leave the original content intact.
+void test_atomic_upload_no_overwrite() {
+    using aegislan::SafeVfs;
+
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() /
+        ("aegislan-test-noreplace-" + std::to_string(::getpid()));
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    std::filesystem::create_directories(root, ec);
+    write_file(root / "hello.txt", "original content");
+
+    auto vfs_result = SafeVfs::create(root, false);
+    CHECK(vfs_result.has_value());
+    if (!vfs_result) {
+        std::filesystem::remove_all(root, ec);
+        return;
+    }
+    SafeVfs vfs = std::move(*vfs_result);
+
+    auto upload = vfs.begin_atomic_upload("/", "hello.txt", false);
+    if (!upload) {
+        // Rejected up front by begin_atomic_upload: also a valid failure.
+        CHECK(!upload.has_value());
+    } else {
+        const std::string payload = "replacement content";
+        const auto* bytes = reinterpret_cast<const uint8_t*>(payload.data());
+        auto wrote = upload->write_chunk(std::span<const uint8_t>(bytes, payload.size()));
+        CHECK(wrote.has_value());
+        auto committed = upload->commit();
+        CHECK(!committed.has_value());
+    }
+    CHECK(read_file(root / "hello.txt") == "original content");
+
+    std::filesystem::remove_all(root, ec);
+}
+
+// W8 Seat C: list cap. Seat A's landed list_directory() exposes a limit
+// parameter (default SafeVfs::kMaxListEntries), so this asserts both that
+// a normal directory is listed completely and that a small explicit limit
+// caps the result at exactly the limit.
+void test_list_complete() {
+    using aegislan::SafeVfs;
+
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() /
+        ("aegislan-test-list-" + std::to_string(::getpid()));
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    std::filesystem::create_directories(root / "Many", ec);
+    for (int i = 0; i < 50; ++i) {
+        write_file(root / "Many" / ("f" + std::to_string(i) + ".txt"), "x");
+    }
+
+    auto vfs_result = SafeVfs::create(root, false);
+    CHECK(vfs_result.has_value());
+    if (!vfs_result) {
+        std::filesystem::remove_all(root, ec);
+        return;
+    }
+    SafeVfs vfs = std::move(*vfs_result);
+
+    auto listing = vfs.list_directory("/Many");
+    CHECK(listing.has_value());
+    if (listing) {
+        CHECK(listing->size() == 50);
+    }
+
+    auto capped = vfs.list_directory("/Many", 10);
+    CHECK(capped.has_value());
+    if (capped) {
+        CHECK(capped->size() == 10);
+    }
+
+    std::filesystem::remove_all(root, ec);
+}
+
 void test_helpers() {
     using aegislan::ct_equal;
     using aegislan::json_escape;
@@ -267,6 +420,10 @@ int main() {
     test_json();
     test_mime();
     test_vfs();
+    test_staging_sweep();
+    test_rename_noreplace();
+    test_atomic_upload_no_overwrite();
+    test_list_complete();
     test_helpers();
 
     if (g_failures == 0) {
