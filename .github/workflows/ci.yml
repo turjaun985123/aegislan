@@ -71,12 +71,15 @@ jobs:
           java-version: "21"
           cache: gradle
 
-      - uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK packages
+      - name: Configure Android SDK
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          [[ -d "$SDK_ROOT" ]] || { echo "Android SDK not found at $SDK_ROOT" >&2; exit 1; }
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$(command -v sdkmanager || echo "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager")"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Build debug APK
         working-directory: android
@@ -133,9 +136,9 @@ jobs:
       - name: Create checksums
         run: |
           cd release
-          sha256sum \
-            aegislan-linux/aegislan-linux-x86_64.tar.gz \
-            aegislan-android/aegislan-android.apk > SHA256SUMS
+          ( cd aegislan-linux && sha256sum aegislan-linux-x86_64.tar.gz ) > SHA256SUMS
+          ( cd aegislan-android && sha256sum aegislan-android.apk ) >> SHA256SUMS
+          cat SHA256SUMS
 
       - uses: softprops/action-gh-release@v2
         with:

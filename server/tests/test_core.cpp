@@ -23,7 +23,7 @@ int g_checks = 0;
     do {                                                                             \
         ++g_checks;                                                                  \
         if (!(cond)) {                                                               \
-            std::cerr << "FAIL " << __FILE__ << ':' << __LINE__ << ": " #cond '\n';  \
+            std::cerr << "FAIL " << __FILE__ << ':' << __LINE__ << ": " #cond "\n"; \
             ++g_failures;                                                            \
         }                                                                            \
     } while (0)

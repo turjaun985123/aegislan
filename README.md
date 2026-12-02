@@ -57,7 +57,29 @@ The Android app pairs over the same Wi-Fi, stores its session token in the Andro
 
 ## Quick start
 
-### Prebuilt release
+### One-command install
+
+Install the latest AegisLAN server on any Linux x86_64 machine:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/turjaun985123/aegislan/main/install.sh | bash
+```
+
+The installer downloads the latest release, verifies its SHA-256 checksum, and places the `aegislan` binary in `~/.local/bin`. Then serve any folder:
+
+```bash
+cd ~/Vault
+aegislan
+```
+
+Pin a version or choose another destination with environment variables:
+
+```bash
+AEGISLAN_VERSION=v1.0.0 AEGISLAN_INSTALL_DIR=/usr/local/bin \
+  bash -c "$(curl -fsSL https://raw.githubusercontent.com/turjaun985123/aegislan/main/install.sh)"
+```
+
+### Manual install
 
 Download the latest `aegislan-linux-x86_64.tar.gz` from [Releases](https://github.com/turjaun985123/aegislan/releases), then:
 
