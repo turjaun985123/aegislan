@@ -132,7 +132,7 @@ class DownloadStore(private val context: Context) {
                 put(MediaStore.Files.FileColumns.MIME_TYPE, effectiveMime)
                 put(MediaStore.Files.FileColumns.DATA, finalFile.absolutePath)
             }
-            val uri = resolver.insert(MediaStore.Files.EXTERNAL_CONTENT_URI, values)
+            val uri = resolver.insert(MediaStore.Files.getContentUri("external"), values)
                 ?: throw IOException("Could not create a download entry for $displayName")
             Handle(displayName, uri, legacyFile = finalFile, legacyPartFile = partFile)
         }
