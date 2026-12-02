@@ -52,6 +52,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -65,6 +67,7 @@ import com.aegislan.app.AegisViewModel
 import com.aegislan.app.AppUiState
 import com.aegislan.app.Phase
 import com.aegislan.app.data.DiscoveredServer
+import com.aegislan.app.data.ScanResult
 import com.aegislan.app.ui.components.AuroraBackdrop
 import com.aegislan.app.ui.components.BrandMark
 import com.aegislan.app.ui.components.GlassCard
@@ -82,18 +85,42 @@ fun ConnectScreen(
     state: AppUiState,
     viewModel: AegisViewModel,
     onScan: () -> Unit,
-    scannedUrl: String?,
+    scanned: ScanResult?,
     onScannedConsumed: () -> Unit,
 ) {
     var serverUrl by rememberSaveable { mutableStateOf(state.serverUrl) }
     var pin by rememberSaveable { mutableStateOf("") }
     var pinVisible by rememberSaveable { mutableStateOf(false) }
     val busy = state.phase == Phase.Restoring
+    val pinFocusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(scannedUrl) {
-        if (!scannedUrl.isNullOrBlank()) {
-            serverUrl = scannedUrl
-            onScannedConsumed()
+    LaunchedEffect(scanned) {
+        when (val result = scanned) {
+            is ScanResult.Pair -> {
+                serverUrl = result.url
+                onScannedConsumed()
+                viewModel.connectWithTicket(result)
+            }
+            is ScanResult.Legacy -> {
+                serverUrl = result.url
+                onScannedConsumed()
+            }
+            is ScanResult.Unsupported -> {
+                onScannedConsumed()
+                viewModel.notify("This code needs a newer app.")
+            }
+            ScanResult.Invalid -> {
+                onScannedConsumed()
+                viewModel.notify("That QR code isn't an AegisLAN code.")
+            }
+            null -> Unit
+        }
+    }
+
+    LaunchedEffect(state.focusPin) {
+        if (state.focusPin) {
+            pinFocusRequester.requestFocus()
+            viewModel.consumePinFocus()
         }
     }
 
@@ -181,7 +208,9 @@ fun ConnectScreen(
                 OutlinedTextField(
                     value = pin,
                     onValueChange = { value -> pin = value.filter { it.isDigit() }.take(12) },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(pinFocusRequester),
                     label = { Text("Pairing PIN") },
                     placeholder = { Text("6 digits shown in the terminal") },
                     singleLine = true,
@@ -212,6 +241,30 @@ fun ConnectScreen(
                     ),
                     colors = fieldColors(),
                 )
+
+                state.notice?.let { message ->
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(Teal.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
+                            .border(1.dp, Teal.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(6.dp)
+                                .background(Teal, CircleShape),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
 
                 state.error?.let { message ->
                     Spacer(Modifier.height(12.dp))

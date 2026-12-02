@@ -51,6 +51,25 @@ class ApiClient(
         return value
     }
 
+    /**
+     * Redeems a single-use pairing ticket from a scanned QR code. Mirrors
+     * [authenticate]: the server's error `code` (e.g. PAIR_TICKET_INVALID,
+     * SERVER_MISMATCH, RATE_LIMITED) is carried on the thrown [ApiException].
+     * The ticket is sent only in the request body, never in a URL.
+     */
+    suspend fun pair(ticket: String, sid: String): String {
+        val payload = JSONObject().put("ticket", ticket).put("sid", sid).toString()
+        val request = Request.Builder()
+            .url(url("/api/pair"))
+            .post(payload.toRequestBody(JSON_MEDIA))
+            .header(HEADER_CSRF, "1")
+            .build()
+        val json = execute(request)
+        val value = json.optString("token")
+        if (value.isBlank()) throw ApiException(500, "NO_TOKEN", "The server did not return a session token")
+        return value
+    }
+
     fun info(): ServerInfo = ServerInfo.from(execute(get("/api/info")))
 
     fun session(): JSONObject = execute(get("/api/session"))

@@ -12,6 +12,7 @@ import com.aegislan.app.data.ApiClient
 import com.aegislan.app.data.ApiException
 import com.aegislan.app.data.LanDiscovery
 import com.aegislan.app.data.SavedSession
+import com.aegislan.app.data.ScanResult
 import com.aegislan.app.data.TokenStore
 import com.aegislan.app.data.VaultEntry
 import kotlinx.coroutines.Dispatchers
@@ -82,6 +83,86 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
             }
             attach(normalized, null)
         }
+    }
+
+    /**
+     * Auto-pairing from a scanned v1 QR code (W1 contract §1 client flow):
+     * pre-check the server's `sid` via /api/info (a mismatch aborts before the
+     * ticket is ever sent), redeem the ticket at /api/pair, then attach through
+     * the existing token path and re-verify the attached server's identity.
+     * The ticket is never persisted. Any failure falls back to the Connect
+     * screen with the URL pre-filled, the PIN focused, and a specific notice.
+     */
+    fun connectWithTicket(pair: ScanResult.Pair) {
+        viewModelScope.launch {
+            _state.update {
+                it.copy(phase = Phase.Restoring, serverUrl = pair.url, error = null, notice = null)
+            }
+            val normalized = try {
+                ApiClient.normalizeServerUrl(pair.url)
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        phase = Phase.Disconnected,
+                        serverUrl = pair.url,
+                        error = friendly(e),
+                        focusPin = true,
+                    )
+                }
+                return@launch
+            }
+            val bootstrap = ApiClient(normalized)
+            try {
+                val info = withContext(Dispatchers.IO) { bootstrap.info() }
+                if (info.sid.isNotBlank() && info.sid != pair.sid) {
+                    bootstrap.close()
+                    pairFallback(normalized, "This QR code belongs to a different server.")
+                    return@launch
+                }
+                val token = withContext(Dispatchers.IO) { bootstrap.pair(pair.ticket, pair.sid) }
+                bootstrap.close()
+                tokenStore.save(normalized, token)
+                attach(normalized, token)
+                // Post-auth identity re-check: attach() fetched a fresh info.
+                val attached = _state.value
+                val attachedInfo = attached.info
+                if (attached.phase == Phase.Connected && attachedInfo != null) {
+                    val mismatch = (attachedInfo.sid.isNotBlank() && attachedInfo.sid != pair.sid) ||
+                        (attachedInfo.instanceId.isNotBlank() &&
+                            !attachedInfo.instanceId.startsWith(pair.sid))
+                    if (mismatch) {
+                        api?.close()
+                        api = null
+                        tokenStore.clear()
+                        pairFallback(normalized, "This QR code belongs to a different server.")
+                    }
+                }
+            } catch (e: Exception) {
+                bootstrap.close()
+                pairFallback(normalized, friendly(e))
+            }
+        }
+    }
+
+    /** Connect-screen fallback after a failed pairing attempt: URL kept, PIN focused. */
+    private fun pairFallback(normalizedUrl: String, message: String) {
+        _state.update {
+            it.copy(
+                phase = Phase.Disconnected,
+                serverUrl = normalizedUrl,
+                error = null,
+                notice = message,
+                focusPin = true,
+            )
+        }
+    }
+
+    fun notify(message: String) {
+        _state.update { it.copy(notice = message) }
+    }
+
+    fun consumePinFocus() {
+        _state.update { it.copy(focusPin = false) }
     }
 
     fun unlock(pin: String) {
@@ -487,6 +568,11 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
     private fun friendly(e: Throwable): String = when (e) {
         is ApiException -> when (e.code) {
             "BAD_PIN" -> "That PIN is not correct."
+            "PAIR_TICKET_INVALID" ->
+                "This pairing code has expired or was already used. Enter the PIN to connect."
+            "SERVER_MISMATCH" -> "This QR code belongs to a different server."
+            "AUTH_UNAVAILABLE" ->
+                "The server couldn't create a session. Enter the PIN to connect."
             "RATE_LIMITED" -> "Too many attempts. Wait a minute and try again."
             "BAD_HOST" -> "Use the server's LAN address, not a domain name."
             "CSRF_BLOCKED" -> "The server rejected that request for safety."

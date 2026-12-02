@@ -85,6 +85,10 @@ jobs:
         working-directory: android
         run: ./gradlew --no-daemon --stacktrace assembleDebug
 
+      - name: Run Android unit tests
+        working-directory: android
+        run: ./gradlew --no-daemon testDebugUnitTest
+
       - name: Decode release keystore
         if: env.ANDROID_KEYSTORE_BASE64 != ''
         run: |

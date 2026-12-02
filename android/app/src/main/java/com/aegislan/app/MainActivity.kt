@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -30,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.aegislan.app.data.ScanResult
 import com.aegislan.app.ui.components.AuroraBackdrop
 import com.aegislan.app.ui.components.BrandMark
 import com.aegislan.app.ui.screens.ConnectScreen
@@ -54,13 +56,13 @@ class MainActivity : ComponentActivity() {
 private fun AegisApp(viewModel: AegisViewModel = viewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var scanning by rememberSaveable { mutableStateOf(false) }
-    var scannedUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    var scanned by remember { mutableStateOf<ScanResult?>(null) }
 
     if (scanning) {
         ScannerScreen(
-            onResult = { url ->
+            onResult = { result ->
                 scanning = false
-                scannedUrl = url
+                scanned = result
             },
             onClose = { scanning = false },
         )
@@ -77,8 +79,8 @@ private fun AegisApp(viewModel: AegisViewModel = viewModel()) {
                     state = state,
                     viewModel = viewModel,
                     onScan = { scanning = true },
-                    scannedUrl = scannedUrl,
-                    onScannedConsumed = { scannedUrl = null },
+                    scanned = scanned,
+                    onScannedConsumed = { scanned = null },
                 )
             }
         }
@@ -86,8 +88,8 @@ private fun AegisApp(viewModel: AegisViewModel = viewModel()) {
             state = state,
             viewModel = viewModel,
             onScan = { scanning = true },
-            scannedUrl = scannedUrl,
-            onScannedConsumed = { scannedUrl = null },
+            scanned = scanned,
+            onScannedConsumed = { scanned = null },
         )
     }
 }

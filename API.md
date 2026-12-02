@@ -27,6 +27,8 @@ curl -sS -X POST http://192.168.1.20:8080/api/auth \
 
 Send the token as `Authorization: Bearer <token>` or rely on the cookie. Mutating requests also require `X-AegisLAN: 1`. In `balanced` mode reads are open and writes require a token; in `locked` mode both require a token.
 
+Alternatively, a device can pair without the PIN by redeeming a single-use pairing ticket from a QR code — see [Pairing tickets](#pairing-tickets-qr-pairing) (`POST /api/pair`, minted via `POST /api/pair/ticket`).
+
 ```bash
 TOKEN=...
 AUTH="Authorization: Bearer $TOKEN"
@@ -42,13 +44,15 @@ AUTH="Authorization: Bearer $TOKEN"
 
 ### `GET /api/info`
 
-Returns mode, URLs, limits and a cached vault summary.
+Returns mode, URLs, limits and a cached vault summary. `instance_id` is the server's per-startup identity (32 lowercase hex characters, regenerated on every start, never masked — even for unauthenticated callers in `locked` mode); `sid` is its first 8 characters and identifies this server in pairing payloads and the UDP discovery response. Clients use `sid` for wrong-server detection before redeeming a pairing ticket, and an `instance_id` change between probes means the server restarted.
 
 ```json
 {
   "ok": true,
   "app": "AegisLAN",
   "version": "1.0.0",
+  "instance_id": "3f9a1c04b7e54d2a8c61f0e9b35a47d2",
+  "sid": "3f9a1c04",
   "hostname": "studio",
   "root_name": "Vault",
   "mode": "balanced",
@@ -74,6 +78,71 @@ Auth is described above. Logout revokes the current token and clears the cookie:
 curl -sS -X POST http://192.168.1.20:8080/api/logout \
   -H "$AUTH" -H 'X-AegisLAN: 1'
 ```
+
+### Pairing tickets (QR pairing)
+
+A pairing ticket is a single-use, short-lived (300 s) credential carried in a QR code. Scanning it pairs a device without typing the PIN. The manual PIN flow (`POST /api/auth`) always remains as a fallback.
+
+#### QR payload format (v1)
+
+```text
+aegislan://pair?v=1&url=<pct-encoded base URL>&t=<ticket>&sid=<sid>[&n=<name>]
+```
+
+- `v=1` is required. An unknown `v` must be rejected ("update the app"), never partially interpreted.
+- `t` is the ticket: 22-character base64url (no padding) encoding 16 CSPRNG bytes. It is never the PIN and never a session token.
+- `sid` is 8 lowercase hex characters — the first 8 characters of the server's `instance_id` (see `GET /api/info`).
+- `n` is an optional, untrusted display name (≤ 20 bytes), dropped first if the payload would exceed the QR encoder's 134-byte budget. If the payload still does not fit (e.g. a long IPv6 URL), the server falls back to a legacy URL-only QR rather than failing.
+- **Legacy fallback:** a bare `http(s)://…` payload (as served by `GET /api/qr.svg` and printed by older servers) contains no ticket; clients treat it as "fill in the server URL, then ask for the PIN". A ticket is never accepted via a URL query string on any HTTP endpoint.
+
+Client flow: parse the payload → `GET /api/info` pre-check (if its `sid` differs from the payload's, abort with "this QR code belongs to a different server" and do **not** send the ticket) → `POST /api/pair` → store the returned token like a PIN login → re-check `instance_id` after pairing. The ticket itself is never persisted on the client.
+
+#### `POST /api/pair/ticket`
+
+Authenticated mint: creates a fresh ticket and returns the complete QR payload for a "pair a device" surface. Requires a session token (and the `X-AegisLAN: 1` CSRF header, like every mutating request). Unauthenticated requests get `401`. At most 4 tickets are live at once; minting beyond the cap evicts the oldest. (The server also mints a ticket itself for the terminal QR printed at startup; tickets are never served from an unauthenticated endpoint — `/api/qr.svg` stays URL-only.)
+
+```bash
+curl -sS -X POST http://192.168.1.20:8080/api/pair/ticket \
+  -H "$AUTH" -H 'X-AegisLAN: 1'
+```
+
+```json
+{
+  "ok": true,
+  "payload": "aegislan://pair?v=1&url=http%3A%2F%2F192.168.1.20%3A8080&t=Ab3dEf6hIjKlMnOpQrStUv&sid=3f9a1c04",
+  "expires_in": 300
+}
+```
+
+#### `POST /api/pair`
+
+Redeems a pairing ticket for a session. No prior authentication is required — the ticket is the credential — but the `X-AegisLAN: 1` CSRF header is required, as for `/api/auth`.
+
+```bash
+curl -sS -X POST http://192.168.1.20:8080/api/pair \
+  -H 'Content-Type: application/json' \
+  -H 'X-AegisLAN: 1' \
+  -d '{"ticket":"Ab3dEf6hIjKlMnOpQrStUv","sid":"3f9a1c04"}'
+```
+
+Success is identical to `POST /api/auth`: `200` with a bearer token and the session cookie.
+
+```json
+{
+  "ok": true,
+  "token": "…64 hex characters…",
+  "expires_in": 86400
+}
+```
+
+Redemption is single-use: the first attempt that reaches the right server consumes the ticket, whether it succeeds or fails. A wrong-`sid` attempt does **not** consume it.
+
+| Status | `code` | Meaning |
+| --- | --- | --- |
+| `401` | `SERVER_MISMATCH` | `sid` is not this server's — the QR belongs to a different server. The ticket is **not** consumed. |
+| `401` | `PAIR_TICKET_INVALID` | Ticket unknown, expired or already consumed — deliberately indistinguishable. |
+| `429` | `RATE_LIMITED` | Too many failed redemptions from this IP; honor `Retry-After`. The ticket limiter is independent of the PIN limiter. |
+| `503` | `AUTH_UNAVAILABLE` | The server could not mint a session (CSPRNG failure); pairing fails closed. Try the PIN later or restart the server. |
 
 ### `GET /api/list?path=/Photos`
 
@@ -233,8 +302,9 @@ Returns an SVG QR code containing the primary LAN URL (`image/svg+xml`, `Cache-C
 | `416` | Range not satisfiable |
 | `421` | `Host` header not recognized |
 | `429` | Rate limited; honor `Retry-After` |
+| `503` | Authentication unavailable (CSPRNG failure; fails closed) |
 
-Common `code` values: `BAD_PIN`, `UNAUTHORIZED`, `CSRF_BLOCKED`, `BAD_HOST`, `RATE_LIMITED`, `PATH_TRAVERSAL`, `SYMLINK_BLOCKED`, `HIDDEN_BLOCKED`, `PAYLOAD_TOO_LARGE`, `READ_ONLY`, `CONFIRM_REQUIRED`.
+Common `code` values: `BAD_PIN`, `UNAUTHORIZED`, `CSRF_BLOCKED`, `BAD_HOST`, `RATE_LIMITED`, `PATH_TRAVERSAL`, `SYMLINK_BLOCKED`, `HIDDEN_BLOCKED`, `PAYLOAD_TOO_LARGE`, `READ_ONLY`, `CONFIRM_REQUIRED`, `SERVER_MISMATCH`, `PAIR_TICKET_INVALID`, `AUTH_UNAVAILABLE`.
 
 ## Security headers
 

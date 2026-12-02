@@ -374,9 +374,28 @@ int main(int argc, char** argv) {
                       << paint.white(pretty_pin(auth.pin())) << '\n';
         }
         if (!cfg.no_qr && color) {
-            if (auto qr = QrCode::encode_text(server.router().primary_url())) {
+            // Pairing payload v1 (W1 contracts §1): the terminal QR carries a
+            // fresh single-use ticket so scanning pairs automatically. The
+            // Router already exists inside HttpServer at this point (same
+            // pattern as primary_url() above), so minting here is safe. On
+            // CSPRNG failure (nullopt) or the over-budget legacy fallback,
+            // the QR stays the plain URL exactly as before.
+            auto pair_payload = server.router().build_pair_payload();
+            const bool auto_pair = pair_payload.has_value() &&
+                                   pair_payload->starts_with("aegislan://pair?");
+            const std::string qr_text = auto_pair ? *pair_payload
+                                        : pair_payload.has_value()
+                                            ? *pair_payload
+                                            : server.router().primary_url();
+            if (auto qr = QrCode::encode_text(qr_text)) {
                 std::cout << '\n'
                           << "  " << paint.dim("SCAN TO CONNECT") << '\n';
+                if (auto_pair) {
+                    std::cout << "  "
+                              << paint.dim("Scan to pair automatically (code valid 5 "
+                                           "minutes, single use) — or type the PIN")
+                              << '\n';
+                }
                 std::cout << qr->to_terminal_utf8(true, 2);
             }
         } else if (!cfg.no_qr && !color) {

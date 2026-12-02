@@ -35,6 +35,15 @@ public:
 
     [[nodiscard]] bool host_allowed(std::string_view host_header) const;
     [[nodiscard]] std::string primary_url() const;
+    // Pairing payload v1 (W1 contracts §1): mints a fresh single-use ticket
+    // via auth_ and builds
+    //   aegislan://pair?v=1&url=<pct-enc primary_url>&t=<ticket>&sid=<sid>
+    // plus "&n=<pct-enc hostname>" only while the total stays within the
+    // QR budget (kMaxPairPayloadBytes). If the v1 payload still exceeds the
+    // budget (e.g. a long IPv6 URL), returns the legacy primary_url()
+    // string instead (documented fallback — QR stays URL-only + PIN).
+    // Returns nullopt only when minting fails (CSPRNG, fail-closed §2).
+    [[nodiscard]] std::optional<std::string> build_pair_payload() const;
     // Server identity (W1 contracts §1): 16 CSPRNG bytes, hex (32 chars),
     // generated at construction. Empty iff the CSPRNG failed; the startup
     // path must refuse to start in that case (fail-closed, §2).
@@ -72,6 +81,9 @@ private:
     [[nodiscard]] HttpResponse handle_pair(const HttpRequest& req,
                                            int client_fd,
                                            std::string_view client_ip);
+    [[nodiscard]] HttpResponse handle_pair_ticket(const HttpRequest& req,
+                                                  std::string_view client_ip,
+                                                  const RequestContext& ctx);
     [[nodiscard]] HttpResponse handle_logout(const HttpRequest& req);
     [[nodiscard]] HttpResponse handle_list(const HttpRequest& req, const RequestContext& ctx);
     [[nodiscard]] HttpResponse handle_search(const HttpRequest& req, const RequestContext& ctx);

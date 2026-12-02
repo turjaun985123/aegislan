@@ -38,6 +38,8 @@ data class AppUiState(
     val uploads: List<UploadProgress> = emptyList(),
     val discovered: List<DiscoveredServer> = emptyList(),
     val discovering: Boolean = false,
+    /** One-shot request for the Connect screen to focus the PIN field (pairing fallback). */
+    val focusPin: Boolean = false,
     val preview: PreviewState? = null,
 ) {
     val canWrite: Boolean get() = info?.canWrite == true

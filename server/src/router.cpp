@@ -28,6 +28,32 @@ inline constexpr size_t kMaxUploadChunk = 64 * 1024;
 // True single-sourcing needs a public AuthManager TTL accessor in auth.hpp
 // (owned by another seat) — queued for the integration lead.
 inline constexpr int64_t kSessionTtlSec = 86400;
+// Pairing payload budget (W1 contracts §1): the QR encoder tops out at
+// 134 bytes; v1 payloads are capped at 130 to stay safely renderable.
+inline constexpr size_t kMaxPairPayloadBytes = 130;
+// Pairing-ticket TTL advertised by POST /api/pair/ticket (contracts §1: 300 s).
+inline constexpr int64_t kPairTicketTtlSec = 300;
+
+// RFC 3986 percent-encoding: unreserved bytes (A-Z a-z 0-9 - . _ ~) pass
+// through, everything else becomes %XX with uppercase hex.
+[[nodiscard]] std::string pct_encode(std::string_view input) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(input.size());
+    for (const unsigned char c : input) {
+        const bool unreserved = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                                (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' ||
+                                c == '~';
+        if (unreserved) {
+            out.push_back(static_cast<char>(c));
+        } else {
+            out.push_back('%');
+            out.push_back(kHex[(c >> 4U) & 0x0FU]);
+            out.push_back(kHex[c & 0x0FU]);
+        }
+    }
+    return out;
+}
 
 [[nodiscard]] std::string lower(std::string_view s) {
     return to_lower_ascii(s);
@@ -246,6 +272,31 @@ std::string Router::url_for(std::string_view ip, uint16_t port) {
 
 std::string Router::primary_url() const {
     return primary_url_;
+}
+
+std::optional<std::string> Router::build_pair_payload() const {
+    // Mint first (contracts §1: tickets are minted only by the server itself
+    // for display surfaces). nullopt = CSPRNG failure — fail closed, the
+    // caller must NOT fall back to a ticket-less v1 payload.
+    auto ticket = auth_.mint_pairing_ticket();
+    if (!ticket) return std::nullopt;
+
+    std::string payload = "aegislan://pair?v=1&url=" + pct_encode(primary_url_) +
+                          "&t=" + *ticket + "&sid=" + sid();
+    // Optional display name (untrusted, contracts §1: <= 20 bytes) — added
+    // only if the whole payload still fits the QR budget; dropped first.
+    if (!hostname_.empty()) {
+        const std::string with_name =
+            payload + "&n=" + pct_encode(std::string_view(hostname_).substr(0, 20));
+        if (with_name.size() <= kMaxPairPayloadBytes) payload = std::move(with_name);
+    }
+    if (payload.size() > kMaxPairPayloadBytes) {
+        // Still over budget (e.g. IPv6 primary URL): documented legacy
+        // fallback — emit the bare URL, never a truncated v1 payload. The
+        // minted ticket simply expires unused (300 s, max 4 live).
+        return primary_url_;
+    }
+    return payload;
 }
 
 bool Router::is_allowed_host(std::string_view host) const {
@@ -484,6 +535,12 @@ HttpResponse Router::route(const HttpRequest& req,
                 return json_error(405, "METHOD_NOT_ALLOWED", "Use POST");
             }
             return handle_pair(req, client_fd, client_ip);
+        }
+        if (path == "/api/pair/ticket") {
+            if (!method_is(req, "POST")) {
+                return json_error(405, "METHOD_NOT_ALLOWED", "Use POST");
+            }
+            return handle_pair_ticket(req, client_ip, ctx);
         }
         if (path == "/api/logout") {
             if (!method_is(req, "POST")) {
@@ -809,6 +866,33 @@ HttpResponse Router::handle_pair(const HttpRequest& req,
                        "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" +
                        std::to_string(kSessionTtlSec));
     return res;
+}
+
+HttpResponse Router::handle_pair_ticket(const HttpRequest& req,
+                                        std::string_view client_ip,
+                                        const RequestContext& ctx) {
+    (void)req;
+    // The ONLY HTTP mint path, and it is authenticated (W1 contracts §1:
+    // tickets are never minted by an unauthenticated HTTP request). A valid
+    // session token is required in EVERY mode — including balanced, where
+    // reads are open — mirroring the strict token check in handle_logs.
+    // (The global CSRF gate for POST already ran in handle().)
+    if (!ctx.authenticated) {
+        HttpResponse res = json_error(401, "UNAUTHORIZED", "Unlock the vault to pair a device");
+        res.set_header("WWW-Authenticate", "Bearer realm=\"aegislan\"");
+        return res;
+    }
+
+    auto payload = build_pair_payload();
+    if (!payload) {
+        // CSPRNG failure while minting (contracts §1/§2) — fixed string only.
+        logger_.log_security("PAIR", client_ip, "/api/pair/ticket", "pairing unavailable");
+        return json_error(503, "AUTH_UNAVAILABLE", "Pairing is temporarily unavailable");
+    }
+
+    logger_.log_security("PAIR", client_ip, "/api/pair/ticket", "pairing ticket minted");
+    return json_ok("{\"ok\":true,\"payload\":\"" + json_escape(*payload) +
+                   "\",\"expires_in\":" + std::to_string(kPairTicketTtlSec) + "}");
 }
 
 HttpResponse Router::handle_logout(const HttpRequest& req) {

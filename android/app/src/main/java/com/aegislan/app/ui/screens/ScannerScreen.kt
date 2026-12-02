@@ -65,6 +65,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.aegislan.app.data.ScanResult
+import com.aegislan.app.data.parseScan
 import com.aegislan.app.ui.theme.Teal
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
@@ -77,7 +79,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
 
 @Composable
-fun ScannerScreen(onResult: (String) -> Unit, onClose: () -> Unit) {
+fun ScannerScreen(onResult: (ScanResult) -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current
     var granted by remember {
         mutableStateOf(
@@ -100,9 +102,9 @@ fun ScannerScreen(onResult: (String) -> Unit, onClose: () -> Unit) {
     ) {
         if (granted) {
             CameraPreview(
-                onResult = { url ->
+                onResult = { result ->
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    currentResult(url)
+                    currentResult(result)
                 },
             )
             QrOverlay()
@@ -162,7 +164,7 @@ fun ScannerScreen(onResult: (String) -> Unit, onClose: () -> Unit) {
                             .padding(horizontal = 14.dp, vertical = 8.dp),
                     ) {
                         Text(
-                            "QR codes carry the server address only",
+                            "Pairing codes sign you in automatically — no PIN needed",
                             style = MaterialTheme.typography.bodySmall,
                             color = Teal,
                         )
@@ -175,7 +177,7 @@ fun ScannerScreen(onResult: (String) -> Unit, onClose: () -> Unit) {
 }
 
 @Composable
-private fun CameraPreview(onResult: (String) -> Unit) {
+private fun CameraPreview(onResult: (ScanResult) -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val executor = remember { Executors.newSingleThreadExecutor() }
@@ -212,9 +214,11 @@ private fun CameraPreview(onResult: (String) -> Unit) {
                         analysis.setAnalyzer(executor) { image ->
                             if (!found.get()) {
                                 val decoded = runCatching { decodeQr(image) }.getOrNull()
-                                val url = decoded?.let(::extractServerUrl)
-                                if (url != null && found.compareAndSet(false, true)) {
-                                    view.post { currentResult(url) }
+                                val result = decoded?.let(::parseScan)
+                                if (result != null && result != ScanResult.Invalid &&
+                                    found.compareAndSet(false, true)
+                                ) {
+                                    view.post { currentResult(result) }
                                 }
                             }
                             image.close()
@@ -270,23 +274,6 @@ private fun decodeQr(image: ImageProxy): String? {
         DecodeHintType.TRY_HARDER to true,
     )
     return runCatching { reader.decode(bitmap, hints)?.text }.getOrNull()
-}
-
-private fun extractServerUrl(raw: String): String? {
-    val text = raw.trim()
-    val candidate = when {
-        text.startsWith("http://", ignoreCase = true) ||
-            text.startsWith("https://", ignoreCase = true) -> text
-        text.contains("url=", ignoreCase = true) ->
-            text.substringAfter("url=", "").substringBefore("&").trim()
-        else -> return null
-    }
-    if (candidate.isBlank()) return null
-    val uri = Uri.parse(candidate)
-    val scheme = uri.scheme?.lowercase()
-    if (scheme != "http" && scheme != "https") return null
-    if (uri.host.isNullOrBlank()) return null
-    return candidate.trimEnd('/')
 }
 
 @Composable

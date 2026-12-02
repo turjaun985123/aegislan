@@ -89,7 +89,7 @@ cd /path/to/the/folder/you/want/to/share
 /path/to/aegislan
 ```
 
-Open the printed URL from another device on the same Wi-Fi. The terminal QR code contains the same address.
+Open the printed URL from another device on the same Wi-Fi. The terminal QR code carries a versioned pairing payload (server address + a single-use, 5-minute pairing ticket), so the Android app connects and authenticates automatically on scan; the printed PIN remains as a manual fallback.
 
 ### Build from source
 
@@ -183,7 +183,9 @@ All JSON endpoints live under `/api`. Reads use the session cookie or `Authoriza
 | `POST` | `/api/rename` | Rename an entry |
 | `DELETE` | `/api/entry?path=/x&confirm=1` | Delete a file or folder |
 | `GET` | `/api/logs?limit=100` | Recent audit entries |
-| `GET` | `/api/qr.svg` | Pairing QR as SVG |
+| `POST` | `/api/pair` | Redeem a single-use QR pairing ticket for a session |
+| `POST` | `/api/pair/ticket` | Mint a pairing payload (authenticated) |
+| `GET` | `/api/qr.svg` | Server-address QR as SVG (legacy, URL only) |
 
 Full request/response examples are in [API.md](API.md).
 

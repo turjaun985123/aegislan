@@ -99,6 +99,71 @@ assert info["app"] == "AegisLAN"
 PY
 ok "authenticated info reports write access"
 
+# --- Pairing tickets (W1 contracts §1): authenticated mint, QR v1 payload,
+# wrong-server rejection without consumption, single-use redemption. ---
+
+expect_status 401 -X POST "$BASE/api/pair/ticket" -H 'X-AegisLAN: 1'
+ok "pairing ticket mint requires a session token"
+
+expect_status 200 -X POST "$BASE/api/pair/ticket" -H "$AUTH" -H 'X-AegisLAN: 1'
+PAIR_PAYLOAD="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["expires_in"] == 300, "mint expires_in must be 300"; print(d["payload"])' "$BODY")"
+[[ -n "$PAIR_PAYLOAD" ]] || fail "pair ticket mint did not return a payload"
+ok "authenticated mint returns a pairing payload"
+
+read -r PAIR_TICKET PAIR_SID WRONG_SID <<<"$(python3 - "$PAIR_PAYLOAD" <<'PY'
+import sys
+from urllib.parse import urlparse, parse_qs
+payload = sys.argv[1]
+assert payload.startswith("aegislan://pair?v=1"), "payload is not a v1 pairing payload"
+params = parse_qs(urlparse(payload).query)
+assert params.get("v") == ["1"], "payload version must be 1"
+ticket = params["t"][0]
+sid = params["sid"][0]
+assert len(ticket) == 22, "ticket must be 22 chars"
+assert len(sid) == 8, "sid must be 8 chars"
+wrong_sid = ("0" if sid[0] != "0" else "1") + sid[1:]
+print(ticket, sid, wrong_sid)
+PY
+)"
+[[ -n "$PAIR_TICKET" && -n "$PAIR_SID" && -n "$WRONG_SID" ]] || fail "could not parse pairing payload"
+ok "pairing payload is a v1 aegislan://pair URL with ticket and sid"
+
+expect_status 401 -X POST "$BASE/api/pair" -H 'X-AegisLAN: 1' \
+    -H 'Content-Type: application/json' \
+    --data-binary "{\"ticket\":\"$PAIR_TICKET\",\"sid\":\"$WRONG_SID\"}"
+grep -q '"code":"SERVER_MISMATCH"' "$BODY" || fail "wrong sid did not return SERVER_MISMATCH"
+ok "pair with wrong sid rejected as SERVER_MISMATCH"
+
+expect_status 200 -X POST "$BASE/api/pair" -H 'X-AegisLAN: 1' \
+    -H 'Content-Type: application/json' \
+    --data-binary "{\"ticket\":\"$PAIR_TICKET\",\"sid\":\"$PAIR_SID\"}"
+PAIR_TOKEN="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["token"])' "$BODY")"
+[[ -n "$PAIR_TOKEN" ]] || fail "pair redemption did not return a token"
+ok "pair with correct ticket and sid issues a token without prior auth (mismatch did not consume it)"
+
+expect_status 401 -X POST "$BASE/api/pair" -H 'X-AegisLAN: 1' \
+    -H 'Content-Type: application/json' \
+    --data-binary "{\"ticket\":\"$PAIR_TICKET\",\"sid\":\"$PAIR_SID\"}"
+grep -q '"code":"PAIR_TICKET_INVALID"' "$BODY" || fail "replayed ticket did not return PAIR_TICKET_INVALID"
+ok "replayed pairing ticket rejected"
+
+expect_status 401 -X POST "$BASE/api/pair" -H 'X-AegisLAN: 1' \
+    -H 'Content-Type: application/json' \
+    --data-binary "{\"ticket\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"sid\":\"$PAIR_SID\"}"
+grep -q '"code":"PAIR_TICKET_INVALID"' "$BODY" || fail "garbage ticket did not return PAIR_TICKET_INVALID"
+ok "garbage pairing ticket rejected"
+
+expect_status 200 -H "$AUTH" "$BASE/api/info"
+python3 - "$BODY" "$PAIR_SID" <<'PY'
+import json, sys
+info = json.load(open(sys.argv[1]))
+instance_id = info["instance_id"]
+assert instance_id, "instance_id must be non-empty"
+assert info["sid"] == instance_id[:8], "sid must be the first 8 chars of instance_id"
+assert info["sid"] == sys.argv[2], "info sid must match the pairing payload sid"
+PY
+ok "info exposes instance_id with sid as its first 8 chars"
+
 expect_status 200 -H "$AUTH" "$BASE/api/list?path=/"
 python3 - "$BODY" <<'PY'
 import json, sys
