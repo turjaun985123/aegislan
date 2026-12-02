@@ -51,8 +51,8 @@
     brandHome: $("#brandHome"),
     vaultName: $("#vaultName"),
     vaultMeta: $("#vaultMeta"),
-    vaultMeter: $("#vaultMeter"),
     statFiles: $("#statFiles"),
+    statDirs: $("#statDirs"),
     statBytes: $("#statBytes"),
     serverMode: $("#serverMode"),
     serverPill: $("#serverPill"),
@@ -446,20 +446,10 @@
 
     const summary = info.summary || {};
     el.statFiles.textContent = summary.files != null ? summary.files.toLocaleString() : "—";
-    el.statBytes.textContent = summary.bytes != null ? formatBytes(summary.bytes) : "—";
+    el.statDirs.textContent = summary.dirs != null ? summary.dirs.toLocaleString() : "—";
+    el.statBytes.textContent = (summary.bytes != null ? formatBytes(summary.bytes) : "—") + (summary.truncated ? " (partial count)" : "");
     // Real vault stats as text (W6): the old log10 "meter" depicted a fake
-    // quota. The <progress> element is removed from the DOM here; its
-    // .vault-meter wrapper now carries plain text stats instead.
-    if (el.vaultMeter) {
-      const stats = document.createElement("span");
-      stats.className = "vault-stats";
-      const files = summary.files != null ? Number(summary.files).toLocaleString() : "—";
-      const dirs = summary.dirs != null ? Number(summary.dirs).toLocaleString() : "—";
-      const bytes = summary.bytes != null ? formatBytes(summary.bytes) : "—";
-      stats.textContent = `${files} files · ${dirs} folders · ${bytes}${summary.truncated ? " (partial count)" : ""}`;
-      el.vaultMeter.replaceWith(stats);
-      el.vaultMeter = null;
-    }
+    // quota and is gone from the markup entirely (W10 audit cleanup).
 
     const needsPin = Boolean(info.requires_pin);
     el.lockBtn.hidden = !needsPin;

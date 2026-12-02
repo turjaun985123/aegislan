@@ -29,12 +29,9 @@ inline constexpr size_t kMaxUploadChunk = 64 * 1024;
 // plus its Content-Length worth of bytes at a floor rate of 16 KiB/s.
 inline constexpr uint64_t kMinUploadBytesPerSec = 16 * 1024;
 inline constexpr int64_t kMinUploadDeadlineSec = 60;
-// PARTIAL single-source (W1 contracts §6): this is the ONE router-side session
-// TTL, used by BOTH GET /api/info (session_ttl_sec) and the /api/auth +
-// /api/pair Set-Cookie Max-Age. It MUST match AuthManager::kSessionTtl (24h).
-// True single-sourcing needs a public AuthManager TTL accessor in auth.hpp
-// (owned by another seat) — queued for the integration lead.
-inline constexpr int64_t kSessionTtlSec = 86400;
+// Session TTL is single-sourced from AuthManager::session_ttl_sec()
+// (auth.hpp), used by GET /api/info (session_ttl_sec) and the /api/auth +
+// /api/pair Set-Cookie Max-Age.
 // Pairing payload budget (W1 contracts §1): the QR encoder tops out at
 // 134 bytes; v1 payloads are capped at 130 to stay safely renderable.
 inline constexpr size_t kMaxPairPayloadBytes = 130;
@@ -826,7 +823,7 @@ HttpResponse Router::handle_info(const HttpRequest& req, const RequestContext& c
         << ",\"authenticated\":" << (ctx.authenticated ? "true" : "false")
         << ",\"can_write\":" << (ctx.write_allowed ? "true" : "false")
         << ",\"upload_limit\":" << cfg_.max_upload_bytes
-        << ",\"session_ttl_sec\":" << kSessionTtlSec
+        << ",\"session_ttl_sec\":" << AuthManager::session_ttl_sec()
         << ",\"uptime_sec\":"
         << std::chrono::duration_cast<std::chrono::seconds>(
                std::chrono::steady_clock::now() - stats_.started_at)
@@ -911,7 +908,7 @@ HttpResponse Router::handle_auth(const HttpRequest& req,
     res.set_header("Set-Cookie",
                    "aegislan_token=" + result.token +
                        "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" +
-                       std::to_string(kSessionTtlSec));
+                       std::to_string(AuthManager::session_ttl_sec()));
     return res;
 }
 
@@ -971,7 +968,7 @@ HttpResponse Router::handle_pair(const HttpRequest& req,
     res.set_header("Set-Cookie",
                    "aegislan_token=" + result.token +
                        "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" +
-                       std::to_string(kSessionTtlSec));
+                       std::to_string(AuthManager::session_ttl_sec()));
     return res;
 }
 

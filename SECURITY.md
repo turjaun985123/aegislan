@@ -55,6 +55,8 @@ You can expect an acknowledgement within a few days. Once a fix is available, th
 
 Uploads are streamed to a random `O_EXCL | O_NOFOLLOW` staging file in the destination directory, limited by `--max-upload`, then `fsync`ed and committed with `renameat`. A disconnect or write error leaves no visible target file. Existing files are never partially overwritten.
 
+**Overwrite policy:** an upload (or rename) whose target already exists is refused with `409 ALREADY_EXISTS` unless the client explicitly passes `overwrite=1` on the upload; the check is enforced atomically at commit time in the VFS (no check-then-rename window). **Staging sweep:** at startup the VFS recursively sweeps orphaned staging files left behind by crashed uploads — only regular files with the reserved staging prefix are unlinked, through the same `O_NOFOLLOW` `openat` chain, so confinement is unchanged; listings never expose the staging prefix.
+
 ### HTTP
 
 - Request line ≤ 4096 bytes, headers ≤ 16 KiB and ≤ 48 fields, bodies bounded per endpoint.
@@ -64,16 +66,21 @@ Uploads are streamed to a random `O_EXCL | O_NOFOLLOW` staging file in the desti
 - The server sets a strict CSP without `unsafe-inline` for scripts or styles, plus `nosniff`, same-origin-only framing, referrer policy and a restrictive permissions policy.
 - HTML, SVG and JavaScript files are served as attachments, not rendered in the vault origin.
 - Range requests are single-range only; invalid ranges return `416`.
-- Session tokens are 256-bit random values compared in constant time; the cookie is `HttpOnly` and `SameSite=Strict`.
 - PIN attempts and requests are rate-limited per client IP with a token bucket. Failed auth returns `429` with `Retry-After`.
+
+### Sessions, CSPRNG and pairing tickets
+
+- **Fail-closed CSPRNG.** Session tokens, the generated PIN, pairing tickets, the ticket-keying secret and the server `instance_id` are minted only from the OS CSPRNG (`csprng_bytes`). There is **no fallback** — no time-derived or otherwise predictable substitute exists in the code. A startup self-test plus the `AuthManager` entropy check run before any socket is opened: on failure the server refuses to start. If entropy fails later while issuing a session, auth fails closed with `503 AUTH_UNAVAILABLE` and no session is stored.
+- **Hash-keyed session storage.** Session tokens are 256-bit random values with a 24-hour TTL. The server stores only `SHA-256(token)` as the session-map key; the raw token exists only in the client's cookie / `Authorization` header and in transit. Lookups compare hashes in constant time. The cookie is `HttpOnly` and `SameSite=Strict`.
+- **Pairing tickets (QR auto-pairing).** The QR payload is `aegislan://pair?v=1&url=<pct-encoded base URL>&t=<ticket>&sid=<sid>[&n=<name>]`, where the ticket is 22 base64url characters encoding 16 CSPRNG bytes and `sid` is the first 8 hex characters of the server's per-startup `instance_id`. Tickets are **single-use** (the first redemption attempt that matches a live ticket consumes it, success or failure), live for **300 seconds**, are capped at **4 live tickets** (minting beyond the cap evicts the oldest), and are stored only as `SHA-256(server_secret ‖ ticket)` — the raw ticket is never stored or logged. Tickets are minted only by the server itself for display (terminal QR) or by the authenticated `POST /api/pair/ticket` endpoint — never by an unauthenticated request; `/api/qr.svg` serves only the legacy URL-only payload. Redemption is `POST /api/pair` behind the same `X-AegisLAN: 1` CSRF gate as PIN auth: the client first checks `sid` against `GET /api/info` and does not send the ticket to a mismatched server (`SERVER_MISMATCH`, ticket not consumed by the foreign server); unknown, expired and consumed tickets are indistinguishable (`PAIR_TICKET_INVALID`). Ticket redemption has its own per-IP rate limiter (5 failures / 60 s → 60 s lockout), independent of the PIN limiter. The ticket is never accepted via a URL query parameter and is never persisted by the Android client.
 
 ### Android
 
 - The session token is encrypted with AES-256-GCM using a non-exportable Android Keystore key.
 - Cleartext HTTP is allowed only because the server is LAN-only; the network security config is explicit about it.
 - The app sends `X-AegisLAN: 1` on every mutation and never logs tokens.
-- QR pairing accepts only `http(s)` URLs with a host; credentials embedded in URLs are rejected.
-- File uploads are staged in the app cache and deleted after transfer.
+- QR pairing accepts the versioned `aegislan://pair?v=1` payload (unknown versions are rejected, never partially interpreted) or a legacy bare `http(s)` URL with a host; credentials embedded in URLs are rejected. The pairing ticket is held only in memory and redeemed once over `POST /api/pair`.
+- File uploads are staged in the app cache and deleted after transfer. Downloads are a separate path: they stream to the public `Download/AegisLan` folder (MediaStore `IS_PENDING` on Android 10+, so no partial file is ever visible) and are deleted from MediaStore on any failure or cancel.
 
 ## Operational guidance
 
@@ -93,6 +100,7 @@ make release        # LTO, FORTIFY_SOURCE=3, PIE, RELRO, stack protector
 make test
 make integration
 make sanitize       # ASan + UBSan; run the integration probe against this build
+make sanitize-test  # ASan + UBSan build of the server and both unit-test binaries
 ```
 
-The CI workflow builds with GCC 14, runs the unit and integration suites, and produces the release artifacts. No build claims to be formally verified; please report anything that contradicts the properties above.
+The CI workflow builds with GCC 14, runs the unit and integration suites, runs a dedicated sanitizers job (`make sanitize-test`, then the unit suites and integration probe under ASan + UBSan), runs the Android unit tests, and produces the release artifacts. No build claims to be formally verified; please report anything that contradicts the properties above.

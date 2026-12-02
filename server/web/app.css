@@ -228,26 +228,6 @@ img { max-width: 100%; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.vault-meter {
-  height: 5px;
-  margin: 15px 0 9px;
-  border-radius: var(--r-pill);
-  background: var(--surface-3);
-  overflow: hidden;
-}
-.vault-meter progress {
-  appearance: none;
-  display: block;
-  width: 100%;
-  height: 100%;
-  border: 0;
-  border-radius: inherit;
-  background: transparent;
-  overflow: hidden;
-}
-.vault-meter progress::-webkit-progress-bar { background: transparent; border-radius: inherit; }
-.vault-meter progress::-webkit-progress-value { border-radius: inherit; background: var(--accent); transition: width var(--dur) var(--ease); }
-.vault-meter progress::-moz-progress-bar { border-radius: inherit; background: var(--accent); }
 .vault-stats {
   display: flex;
   justify-content: space-between;

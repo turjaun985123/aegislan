@@ -35,13 +35,15 @@ The Android app pairs over the same Wi-Fi, stores its session token in the Andro
 - **Atomic uploads** — random `O_EXCL` staging file, `fsync`, `renameat`; partial uploads never appear in listings.
 - **Hardened HTTP layer** — bounded request lines/headers/bodies, strict Host allow-list, CSRF gate, per-IP rate limiting, Range/ETag, CSP with no inline script or style.
 - **Security-first defaults** — symlinks, FIFOs, devices and dotfiles are refused; PINs are compared in constant time and attempts are rate-limited.
+- **Fail-closed CSPRNG** — session tokens, PINs, pairing tickets and the server identity are minted only from the OS CSPRNG; on entropy failure the server refuses to start and auth returns `503` — there is no time-derived fallback.
+- **Pairing tickets + hash-keyed sessions** — terminal and in-app QR codes carry a single-use, 5-minute pairing ticket (never the PIN or a session token); sessions and tickets are stored only as SHA-256 hashes, so a memory dump does not reveal live credentials.
 - **Live audit log** — every request, auth failure, blocked traversal and upload is visible in the web UI and terminal.
 - **Embedded web UI** — the entire front end is compiled into the binary; no asset directory to deploy.
 - **UDP discovery** — the Android app finds servers automatically on the same subnet.
 
 ### Web UI
 
-- Dark/light aurora design system, glass surfaces and responsive layout.
+- Aegis Workstation design system: opaque surfaces, one blue accent, border-first elevation, light and dark themes, responsive layout — no gradients, glass, blur or glows.
 - List and gallery views, breadcrumbs, instant search, drag-and-drop uploads, upload progress.
 - Inline previews for images and text/code, PDFs and media via the browser.
 - PIN unlock, QR connect sheet, live activity console, vault statistics.
@@ -49,9 +51,10 @@ The Android app pairs over the same Wi-Fi, stores its session token in the Andro
 
 ### Android
 
-- Jetpack Compose + Material 3, custom dark/light palette and typography.
-- QR pairing (CameraX + ZXing) and automatic LAN discovery.
+- Jetpack Compose + Material 3, Aegis Workstation tokens shared with the web UI (same names, light/dark).
+- QR pairing (CameraX + ZXing): scanning the server's QR redeems its single-use pairing ticket and authenticates automatically — no PIN typing; a bare-URL QR falls back to the manual PIN flow. Automatic LAN discovery via UDP.
 - Browse, breadcrumbs, search, uploads with progress, rename, delete, previews.
+- Downloads persist to the public `Download/AegisLan` folder (MediaStore on Android 10+, legacy Downloads path on 8–9) with progress, cancel and retry — they survive the app and are never left as partial files.
 - Token encrypted with AES-256-GCM in the Android Keystore; no plaintext token on disk.
 - Explicit `X-AegisLAN: 1` header on every mutation, matching the server's CSRF gate.
 
@@ -117,21 +120,28 @@ cmake --build server/build-cmake -j
 ```text
 aegislan [options]
 
-  -p, --port <1-65535>       HTTP port (default 8080)
-      --bind <addr>          Bind address (default 0.0.0.0)
-      --pin <digits>         Fixed pairing PIN (otherwise generated)
-      --mode <mode>          balanced | read-only | locked | open-rw
-      --max-upload <size>    Upload limit, e.g. 512M or 2G
+  -H, --host <address>       Bind address (default 0.0.0.0)
+  -p, --port <1..65535>      HTTP port (default 8080)
+      --threads <1..64>      Worker threads (default 8)
+      --pin <4..32 chars>    Fixed pairing PIN (otherwise generated)
+      --read-only, --ro      Read-only mode: write endpoints disabled
+      --lock                 Locked mode: PIN required for reads and writes
+      --open-rw              Open read/write mode (default is balanced)
+      --max-upload <size>    Per-file upload cap, e.g. 512M or 2G (default 512M)
       --allow-host <host>    Extra Host header allowed (repeatable)
       --show-hidden          Allow dotfiles and dot-directories
-      --no-discovery         Disable UDP discovery
+      --no-discovery         Disable UDP discovery (port 53539)
       --no-qr                Do not render a terminal QR code
-      --no-scan              Do not print the startup card
       --no-banner            Suppress the ASCII banner
-  -q, --quiet                Print only the URL
+      --no-color             Disable ANSI colour (also honours NO_COLOR)
+      --log-level <level>    trace | debug | info | warn | error | security
+      --json-logs            Machine-readable JSON log lines
+  -q, --quiet                No banner, card or live logs; print only the URL
   -h, --help                 Show help
   -v, --version              Show version
 ```
+
+There is no `--bind` or `--mode` flag: the bind address is `--host`, and the security mode is selected with `--read-only` / `--lock` / `--open-rw` (balanced is the default). The parser also accepts `--no-scan`, but nothing reads that setting, so it has no effect and is not documented here.
 
 Security modes:
 
@@ -197,6 +207,7 @@ The app targets Android 8.0+ (API 26) and uses:
 - OkHttp for the API, Coil for authenticated image previews.
 - CameraX + ZXing for QR pairing; UDP broadcast discovery on port `53539`.
 - AES-256-GCM token storage backed by the Android Keystore.
+- Downloads save persistently to `Download/AegisLan` (see Highlights); the in-app Downloads tab tracks progress, cancel, retry, open and share for the current session.
 
 Build:
 
@@ -222,12 +233,22 @@ CI publishes a signed APK when the `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_
 
 ```bash
 cd server
-make test          # unit tests (VFS, parser, ranges, JSON)
+make test          # unit tests: core suite (VFS, parser, ranges, JSON) + auth suite
 make integration   # starts a real server and probes the HTTP API
 make sanitize      # ASan + UBSan build
+make sanitize-test # ASan + UBSan build of the server and both unit-test binaries
 ```
 
-CI (GitHub Actions) builds the hardened server, runs both test suites, builds the Android APK, and publishes release assets on `v*` tags.
+Android unit tests (pairing-payload parsing, connectivity classification/backoff, download naming):
+
+```bash
+cd android
+./gradlew testDebugUnitTest
+```
+
+CI (GitHub Actions) has three jobs: **server** (hardened release build, `make test`, integration probe), **sanitize** (`make sanitize-test`, then both unit suites and the integration probe under ASan + UBSan), and **android** (debug APK, `testDebugUnitTest`, signed release APK when signing secrets are configured). Release assets are published on `v*` tags.
+
+The web/Android feature-parity matrix — every cell verified against the source, with accepted gaps — lives in [docs/FEATURE-PARITY.md](docs/FEATURE-PARITY.md). Architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 Project layout:
 

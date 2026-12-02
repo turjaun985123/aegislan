@@ -1,0 +1,225 @@
+# AegisLAN — Architecture
+
+How the system is put together, as the code stands today. For the threat
+model and security properties see [SECURITY.md](../SECURITY.md); for the
+HTTP API see [API.md](../API.md); for web/Android feature parity see
+[FEATURE-PARITY.md](FEATURE-PARITY.md).
+
+## Components
+
+### Server (`server/`, C++23, single binary)
+
+| File | Responsibility |
+| --- | --- |
+| `src/main.cpp` | Entry point: CLI, startup CSPRNG self-test (fail-closed), banner/startup card, terminal QR, signal handling |
+| `src/config.hpp` | `ServerConfig`, CLI parsing (`parse_cli_args`), security modes, size/port parsing |
+| `src/http_server.*` | Listening socket and worker-thread pool |
+| `src/http_parser.*` | Bounded HTTP request parsing |
+| `src/router.*` | Routing, `/api/*` handlers, auth gates, rate limiting, server identity (`instance_id`/`sid`), pairing-payload construction |
+| `src/auth.*` | `AuthManager`: PIN auth, hash-keyed sessions, pairing tickets, per-IP rate limiters, CSPRNG seam |
+| `src/safe_vfs.*` | `SafeVfs`: pinned-root filesystem jail (`openat`/`O_NOFOLLOW`), atomic uploads, staging sweep |
+| `src/qr.*` | QR encoding (versions 1–6, ECL L — pairing payload budget 134 bytes) and SVG rendering |
+| `src/discovery.*` | UDP discovery responder (port 53539) |
+| `src/logger.*`, `src/net_utils.*`, `src/safe_types.*` | Audit/security logging, LAN interface enumeration, shared types incl. SHA-256 |
+
+The web UI (`server/web/`: `index.html`, `app.css`, `app.js`, plus SVG /
+manifest assets) is embedded into the binary at build time by
+`tools/embed_web.py` (generated `web_assets.hpp`); there is no asset
+directory to deploy and no runtime dependency beyond glibc/pthreads.
+
+The vault root is not configurable: the process's working directory at
+launch is the vault, pinned once via a root file descriptor.
+
+### Web client (`server/web/app.js`)
+
+Single-page file manager served by the binary: list/grid browsing, search,
+drag-and-drop upload, previews, PIN unlock, QR display sheet, activity
+console, and a health monitor (see Connectivity). It talks only to `/api`
+on its own origin under a strict CSP (no external fonts, CDNs, or inline
+script/style).
+
+### Android client (`android/`, Kotlin / Jetpack Compose)
+
+Single-activity Compose app. Key pieces:
+
+- `AegisViewModel.kt` / `AppUiState.kt` — UI state and the `HealthMonitor`.
+- `data/ApiClient.kt` — OkHttp API client; bearer token in the
+  `Authorization` header only, never in a URL; `X-AegisLAN: 1` on mutations.
+- `data/Pairing.kt` — pure-Kotlin parsing of scanned QR payloads.
+- `data/Downloads.kt` — `DownloadStore`, the persistent-download writer.
+- `data/Connectivity.kt` — pure connectivity primitives (failure
+  classification, states, backoff).
+- `data/LanDiscovery.kt` — UDP broadcast discovery.
+- `data/TokenStore.kt` — AES-256-GCM token storage in the Android Keystore.
+- `ui/theme/Theme.kt` — Aegis Workstation tokens mapped onto Material 3.
+- `ui/screens/` — Connect/scanner, vault (Files/Activity/Downloads/Settings tabs).
+
+## Pairing protocol (v1)
+
+### Payload format
+
+```
+aegislan://pair?v=1&url=<pct-encoded base URL>&t=<ticket>&sid=<sid>[&n=<name ≤20B>]
+```
+
+- `v=1` is required; an unknown version is rejected ("update the app") and
+  never partially interpreted.
+- `t` is 22 base64url characters encoding 16 CSPRNG bytes. It is never the
+  PIN and never a session token.
+- `sid` is the first 8 lowercase hex characters of the server's
+  `instance_id` (16 CSPRNG bytes, hex, generated per startup, exposed
+  unmasked in `GET /api/info` and in the UDP discovery response).
+- `n` is an optional, untrusted display name, dropped first if the payload
+  would exceed the QR encoder's 134-byte budget. If it still does not fit
+  (e.g. an IPv6 URL), the server emits the legacy URL-only QR instead —
+  never a truncated v1 payload, never a silent failure.
+
+### Endpoints
+
+| Endpoint | Role |
+| --- | --- |
+| `POST /api/pair/ticket` | Authenticated only. Mints a ticket and returns the full payload + `expires_in: 300`. The only HTTP mint path. |
+| `POST /api/pair` | Redeems `{ticket, sid}` (with `X-AegisLAN: 1`) for a normal session token + cookie. Errors: `PAIR_TICKET_INVALID` (unknown/expired/consumed — indistinguishable), `SERVER_MISMATCH`, `RATE_LIMITED` (429), `AUTH_UNAVAILABLE` (503, CSPRNG failure). |
+| `GET /api/qr.svg` | Legacy, unauthenticated: serves a URL-only QR. Ticket QRs are never served unauthenticated. |
+| Terminal QR | Minted by the server itself at startup in `main.cpp` via `Router::build_pair_payload()`. |
+
+### Lifecycle
+
+Mint (server display surface or authenticated endpoint) → scan → client
+pre-checks `sid` against `GET /api/info` and aborts without sending the
+ticket on mismatch → `POST /api/pair` → session issued through the same
+code path as PIN auth → client re-checks `instance_id` after auth.
+Tickets live 300 s, at most 4 are live (oldest evicted), the first
+redemption attempt that matches consumes the ticket, and storage is
+hash-only: `SHA-256(server_secret ‖ ticket)`, where `server_secret` is 32
+in-memory-only CSPRNG bytes. Redemption has a dedicated per-IP rate
+limiter (5 failures / 60 s → 60 s lockout), independent of the PIN limiter.
+The client never persists the ticket.
+
+### Legacy fallback
+
+A bare `http(s)://…` payload (old QRs, `/api/qr.svg`) keeps the original
+flow: the scanner fills the URL field and the user enters the PIN, which
+is exchanged via `POST /api/auth`. PIN fallback also remains the recovery
+path for any ticket failure (expired, consumed, mismatched): the Connect
+screen returns with the URL pre-filled and the PIN field focused.
+
+## Download architecture
+
+### Android — persistent, in-app
+
+Downloads are an explicit save operation, separate from preview/open:
+
+- Destination is the public `Download/AegisLan` folder. On API 29+ the
+  file is inserted into the MediaStore Downloads collection with
+  `RELATIVE_PATH="Download/AegisLan"` and `IS_PENDING=1` while streaming;
+  the flag is cleared on success and the row is deleted on any failure or
+  cancel, so no partial file is ever visible. On API 26–28 a legacy path
+  under the public Downloads directory is used (with
+  `WRITE_EXTERNAL_STORAGE` capped at `maxSdkVersion=28`).
+- Transfer stays in-app through `ApiClient.downloadTo(sink, onProgress)` —
+  deliberately **not** Android DownloadManager, which would persist bearer
+  headers in the system downloads database.
+- Each download is a cancellable job tracked as a `DownloadItem` (id, name,
+  progress, status, content Uri, error) in the Downloads tab, with
+  cancel/retry and open/share acting on the persisted content Uri.
+  Duplicate names get an app-level `(n)` suffix / MediaStore dedup — never
+  a silent overwrite.
+- Preview/open is a different path (`openExternally()`): it also goes
+  through the persistent download, then hands the content Uri to Android;
+  the old cacheDir/FileProvider download flow is removed.
+
+### Web — browser-managed
+
+The web client downloads via a plain anchor to
+`GET /api/file?…&download=1`. The browser's download manager owns the
+destination, progress and history; nothing persists in-app by design
+(a browser page cannot write to a managed folder). See the accepted gaps
+in FEATURE-PARITY.md.
+
+Server side, both clients use the same endpoint with single-Range and
+ETag/conditional support.
+
+## Connectivity model
+
+Ground truth on both platforms is a real `GET /api/info` health probe —
+never `navigator.onLine` / OS connectivity alone (those only trigger a
+sooner probe).
+
+### Android
+
+Single owner: the ViewModel's `HealthMonitor`. Every network result is
+classified before any UI string exists: `Ok / Http401 / Http5xx / Timeout /
+Unreachable / NoNetwork` (implemented as `FailureKind` in
+`data/Connectivity.kt`). Resting states (`ConnectionState`): `Disconnected,
+Connecting, Restoring, Connected, Checking, Reconnecting,
+ServerUnavailable, NetworkUnavailable, AuthExpired, AuthRequired`.
+`ServerRestarted` is a transient one-shot notice, emitted when a probe
+sees `instance_id` change, not a resting state. Reconnect probes back off
+1 s → 2 s → 4 s → 8 s → 15 s → 30 s (capped) plus deterministic jitter.
+
+### Web
+
+`probeHealth()` in `app.js` drives `setConnection()` through
+`online / checking / offline`, with the same backoff-style re-probing,
+an offline banner, and stale marking of the file area.
+
+### Invariants (both platforms)
+
+- The session token is cleared **only** on a confirmed
+  `AuthExpired`/`AuthRequired` (HTTP 401) — never on a transport failure.
+- The current listing is never blanked on failure: it is kept on screen
+  and flagged stale.
+- Mutations are blocked, with a reason, while not Connected.
+- A 401 means the server is reachable; it never marks the client offline.
+
+## Security model (summary)
+
+Full detail in [SECURITY.md](../SECURITY.md). In one paragraph: pinned-root
+`openat`/`O_NOFOLLOW` filesystem jail; Host allow-list, `X-AegisLAN: 1`
+CSRF gate plus Origin/`Sec-Fetch-Site` checks, per-IP rate limiting, and
+strict CSP; fail-closed CSPRNG everywhere (server refuses to start, auth
+returns 503 — no fallback); hash-keyed sessions and pairing tickets;
+atomic staged uploads with a 409-on-existing overwrite policy and a
+startup staging sweep; active content served as attachments. Transport is
+plain HTTP by design — the trust boundary is the LAN.
+
+## Testing overview
+
+| Suite | What it covers | How to run |
+| --- | --- | --- |
+| Server core unit tests (`server/tests/test_core.cpp`) | VFS, HTTP parser, ranges, JSON | `make -C server test` (runs core + auth) |
+| Server auth unit tests (`server/tests/test_auth.cpp`) | PIN/session/ticket logic, incl. forced CSPRNG failure via the injectable RNG seam | `make -C server test` |
+| Server integration probe (`server/tests/integration.sh`) | Boots a real server and probes the HTTP API end to end | `make -C server integration` |
+| Android unit tests (`android/app/src/test/`) | `PairingParseTest`, `ConnectivityTest`, `DownloadNameTest` | `cd android && ./gradlew testDebugUnitTest` |
+| Sanitizer run | ASan + UBSan build of server + both unit binaries, then unit suites + integration under sanitizers | `make -C server sanitize-test`, then run the binaries (CI sets `ASAN_OPTIONS`/`UBSAN_OPTIONS`) |
+
+CI (`.github/workflows/ci.yml`) jobs: **server** (hardened release build,
+unit tests, integration), **sanitize** (the sanitizer run above),
+**android** (debug APK, unit tests, signed release APK when signing
+secrets are configured; otherwise a debug-signed APK is staged). Tags
+matching `v*` additionally run the **publish** job. There are no local-only
+gates: what CI runs is exactly the table above.
+
+## Design system — "Aegis Workstation" v1
+
+One token set, two implementations, same names and values:
+
+- **Web:** CSS custom properties at the top of `server/web/app.css`
+  (`--bg`, `--surface`, `--surface-2`, `--border`, `--text`, `--accent`,
+  `--danger`, `--warn`, `--ok`, `--focus-ring`, radii/spacing/type vars),
+  dark by default with a light theme via `data-theme` / OS preference.
+- **Android:** `ui/theme/Theme.kt` — the only place hex values live —
+  mapping the same tokens onto Material 3 color roles.
+
+Binding rules: one blue accent (`#1B66C9` light / `#7FB3EC` dark);
+semantic colors only for status; every surface fully opaque (the modal
+scrim is the only translucency, with no blur behind it); **no gradients,
+glass, backdrop-filter, glows or aurora anywhere**; surfaces bg
+`#F7F8FA`/`#10151C`, surface `#FFFFFF`/`#171E27`, surface-2
+`#EEF1F5`/`#1F2833`, border `#D6DBE3`/`#2E3947`, text `#17202B`/`#EDF1F6`;
+system font stack only (CSP forbids external fonts); 4-pt spacing;
+radii 4/8/12/16/pill; elevation is a 1 px border first, neutral shadow
+second; motion 120/180 ms ease-out with a reduced-motion block; touch
+targets ≥ 44 px web / ≥ 48 dp Android. File-kind icon colors are
+icon-only and never become surface colors.

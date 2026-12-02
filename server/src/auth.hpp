@@ -21,6 +21,9 @@ struct AuthResult {
     bool internal_error{false};
     int retry_after_sec{0};
     std::string token;
+    // Must match AuthManager::session_ttl_sec() (24h) — AuthResult is defined
+    // before AuthManager in this header, so it cannot call the accessor here.
+    // AuthManager::session_ttl_sec() is the authoritative single source.
     int64_t expires_in_sec{86400};
 };
 
@@ -30,6 +33,10 @@ public:
 
     [[nodiscard]] SecurityMode mode() const noexcept { return mode_; }
     [[nodiscard]] const std::string& pin() const noexcept { return pin_; }
+    // Authoritative session TTL (single source): derived from kSessionTtl.
+    [[nodiscard]] static constexpr int64_t session_ttl_sec() noexcept {
+        return std::chrono::duration_cast<std::chrono::seconds>(kSessionTtl).count();
+    }
     // False when startup entropy acquisition failed (CSPRNG self-test, server
     // secret, or PIN generation). main.cpp must refuse to start in that case;
     // authenticate()/redeem_pairing_ticket() fail closed with internal_error.

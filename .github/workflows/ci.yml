@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -18,6 +18,7 @@ jobs:
   server:
     name: Server (C++23)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -33,6 +34,12 @@ jobs:
 
       - name: Unit tests
         run: make -C server test CXX=g++-14
+
+      - name: Check web JS syntax
+        run: node --check server/web/app.js
+
+      - name: Check web assets are registered for embedding
+        run: python3 tools/check_web_assets.py
 
       - name: Integration probe
         run: make -C server integration
@@ -57,6 +64,7 @@ jobs:
   sanitize:
     name: Server (sanitizers)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -87,6 +95,7 @@ jobs:
   android:
     name: Android (Kotlin/Compose)
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     env:
       ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
       ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -140,11 +149,31 @@ jobs:
           if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then
             cp android/app/build/outputs/apk/release/app-release.apk dist/aegislan-android.apk
             echo "packaged signed release APK"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "::error::Tagged release ($GITHUB_REF) has no signed release APK at android/app/build/outputs/apk/release/app-release.apk — refusing to silently ship the debug APK. Check that the ANDROID_KEYSTORE_* secrets are configured and that the 'Build signed release APK' step succeeded." >&2
+            exit 1
           else
             cp android/app/build/outputs/apk/debug/app-debug.apk dist/aegislan-android.apk
             echo "packaged debug APK (no signing secrets configured)"
           fi
           sha256sum dist/aegislan-android.apk > dist/aegislan-android.apk.sha256
+
+      - name: Verify staged APK signature
+        if: hashFiles('android/app/build/outputs/apk/release/app-release.apk') != ''
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          APKSIGNER=""
+          for candidate in "$SDK_ROOT"/build-tools/*/apksigner; do
+            if [ -x "$candidate" ]; then
+              APKSIGNER="$candidate"
+            fi
+          done
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found under $SDK_ROOT/build-tools/ — cannot verify the staged release APK." >&2
+            exit 1
+          fi
+          echo "Verifying dist/aegislan-android.apk with $APKSIGNER"
+          "$APKSIGNER" verify --verbose --print-certs dist/aegislan-android.apk
 
       - uses: actions/upload-artifact@v4
         with:
@@ -159,6 +188,8 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [server, android]
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
