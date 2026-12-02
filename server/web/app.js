@@ -17,6 +17,7 @@
     logTimer: null,
     activeView: "files",
     uploading: 0,
+    connection: "checking",
   };
 
   const el = {
@@ -32,6 +33,12 @@
     statBytes: $("#statBytes"),
     serverMode: $("#serverMode"),
     serverPill: $("#serverPill"),
+    serverConn: $("#serverConn"),
+    connectionLabel: $("#connectionLabel"),
+    connectionDots: $$("[data-connection-dot]"),
+    offlineBanner: $("#offlineBanner"),
+    retryConnection: $("#retryConnection"),
+    staleNote: $("#staleNote"),
     openQr: $("#openQr"),
     versionLabel: $("#versionLabel"),
     crumbs: $("#crumbs"),
@@ -157,16 +164,169 @@
     }
   }
 
+  /* ---- Connectivity monitor (W5, contracts §4) -------------------------
+     Ground truth is a real GET /api/health probe — never navigator.onLine
+     (online/offline events only trigger a sooner probe). A 401 is an HTTP
+     response: the server is reachable, so it never marks us offline. */
+  const HEALTH_TIMEOUT_MS = 4000;
+  const API_TIMEOUT_MS = 10000;
+  const PROBE_INTERVAL_MS = 20000;
+  const PROBE_BACKOFF_MS = [2000, 5000, 10000, 20000, 30000];
+  let probeTimer = null;
+  let probeInFlight = false;
+  let probeBackoffStep = 0;
+  let connectionFailed = false; // a failure happened since the last good probe
+  let outage = false;           // an outage was observed; next success = recovery
+  let recovering = false;
+
+  function isNetworkError(err) {
+    return Boolean(err?.network);
+  }
+
+  function setConnection(next) {
+    state.connection = next;
+    renderConnection();
+  }
+
+  function renderConnection() {
+    const conn = state.connection;
+    const label = conn === "online" ? "Connected"
+      : conn === "checking" ? "Checking connection…" : "Server unreachable";
+    if (el.connectionLabel) el.connectionLabel.textContent = label;
+    if (el.serverConn) el.serverConn.textContent = label;
+    el.connectionDots.forEach((dot) => {
+      dot.classList.toggle("is-checking", conn === "checking");
+      dot.classList.toggle("is-offline", conn === "offline");
+    });
+    if (el.offlineBanner) el.offlineBanner.hidden = conn !== "offline";
+    updateStaleUI();
+  }
+
+  function updateStaleUI() {
+    const stale = state.connection === "offline"
+      || (state.connection === "checking" && connectionFailed);
+    el.fileArea.classList.toggle("is-stale", stale);
+    el.content.classList.toggle("is-stale", stale);
+    if (el.staleNote) el.staleNote.hidden = !(stale && state.entries.length > 0);
+  }
+
+  function showUnreachableEmpty() {
+    el.fileArea.hidden = true;
+    el.emptyState.hidden = false;
+    el.emptyTitle.textContent = "Server unreachable";
+    el.emptyText.textContent = "Can't reach the AegisLAN server. Retrying automatically.";
+    el.emptyUpload.hidden = true;
+  }
+
+  function scheduleProbe(delay) {
+    if (probeTimer) window.clearTimeout(probeTimer);
+    probeTimer = window.setTimeout(() => {
+      if (document.hidden) { scheduleProbe(PROBE_INTERVAL_MS); return; }
+      probeHealth();
+    }, delay);
+  }
+
+  async function probeHealth() {
+    if (probeInFlight) return;
+    probeInFlight = true;
+    if (state.connection !== "online") setConnection("checking");
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
+    try {
+      const res = await fetch("/api/health", {
+        credentials: "same-origin",
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`health probe HTTP ${res.status}`);
+      await res.json().catch(() => null);
+      const recovered = outage;
+      probeBackoffStep = 0;
+      connectionFailed = false;
+      outage = false;
+      setConnection("online");
+      scheduleProbe(PROBE_INTERVAL_MS);
+      if (recovered) onReconnected();
+    } catch {
+      connectionFailed = true;
+      outage = true;
+      setConnection("offline");
+      const delay = PROBE_BACKOFF_MS[Math.min(probeBackoffStep, PROBE_BACKOFF_MS.length - 1)];
+      probeBackoffStep += 1;
+      scheduleProbe(delay);
+    } finally {
+      window.clearTimeout(timer);
+      probeInFlight = false;
+    }
+  }
+
+  /* Any transport failure (fetch TypeError / abort, XHR error/abort) routes
+     here: mark checking (stale if we had data) and probe for ground truth. */
+  function onNetworkFailure() {
+    connectionFailed = true;
+    outage = true;
+    if (state.connection === "online") setConnection("checking");
+    else renderConnection();
+    probeHealth();
+  }
+
+  async function onReconnected() {
+    toast("Reconnected");
+    if (recovering) return;
+    recovering = true;
+    try {
+      await loadInfo();
+      if (state.activeView === "activity") await loadLogs();
+    } catch {
+      /* the monitor keeps probing; the next success retries the refresh */
+    } finally {
+      recovering = false;
+    }
+  }
+
+  function startMonitor() {
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) probeHealth();
+    });
+    window.addEventListener("online", () => probeHealth());
+    window.addEventListener("offline", () => probeHealth());
+    renderConnection();
+    probeHealth();
+  }
+
   async function api(path, options = {}) {
-    const init = { credentials: "same-origin", ...options };
-    init.headers = { ...(options.headers || {}) };
+    const { timeoutMs = API_TIMEOUT_MS, signal: callerSignal, ...rest } = options;
+    const init = { credentials: "same-origin", ...rest };
+    init.headers = { ...(rest.headers || {}) };
     if (init.body && typeof init.body === "string") {
       init.headers["Content-Type"] = "application/json";
     }
     if ((init.method || "GET").toUpperCase() !== "GET") {
       init.headers["X-AegisLAN"] = "1";
     }
-    const res = await fetch(path, init);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    if (callerSignal) {
+      if (callerSignal.aborted) controller.abort();
+      else callerSignal.addEventListener("abort", () => controller.abort(), { once: true });
+    }
+    init.signal = controller.signal;
+    let res;
+    try {
+      res = await fetch(path, init);
+    } catch (cause) {
+      // TypeError (unreachable/DNS/CORS) or AbortError (our timeout): both
+      // are transport failures, distinguishable from HTTP errors via .network.
+      const err = new Error(cause?.name === "AbortError"
+        ? "Request timed out — the server did not respond"
+        : "Network error — the server is unreachable");
+      err.network = true;
+      err.cause = cause;
+      onNetworkFailure();
+      throw err;
+    } finally {
+      window.clearTimeout(timer);
+    }
     const type = res.headers.get("content-type") || "";
     let data = null;
     if (type.includes("application/json")) {
@@ -371,6 +531,7 @@
         else if (btn.dataset.act === "delete") openDelete(path);
       });
     });
+    updateStaleUI();
   }
 
   function openEntry(path, isDir) {
@@ -398,6 +559,15 @@
       state.entries = data.entries || [];
       renderEntries();
     } catch (err) {
+      if (isNetworkError(err)) {
+        // Transport failure: KEEP the last known listing (flagged stale by
+        // the monitor + banner). Never render the misleading empty-folder
+        // state for a folder we simply could not reach.
+        if (state.entries.length) renderEntries();
+        else showUnreachableEmpty();
+        updateStaleUI();
+        return;
+      }
       if (err.status !== 401) toast(err.message, "error");
       state.entries = [];
       renderEntries();
@@ -452,6 +622,12 @@
       el.folderName.textContent = "Search results";
       el.folderCount.textContent = `${data.count || 0} matches${data.truncated ? " (truncated)" : ""}`;
     } catch (err) {
+      if (isNetworkError(err)) {
+        if (state.entries.length) renderEntries();
+        else showUnreachableEmpty();
+        updateStaleUI();
+        return;
+      }
       if (err.status !== 401) toast(err.message, "error");
     }
   }
@@ -764,6 +940,14 @@
         item.classList.add("is-error");
         label.textContent = "failed";
         toast(`${file.name}: network error`, "error");
+        onNetworkFailure();
+        resolve(false);
+      });
+      xhr.addEventListener("abort", () => {
+        item.classList.add("is-error");
+        label.textContent = "failed";
+        toast(`${file.name}: upload aborted`, "error");
+        onNetworkFailure();
         resolve(false);
       });
       xhr.send(file);
@@ -829,6 +1013,11 @@
         </div>`;
       }).join("");
     } catch (err) {
+      if (isNetworkError(err)) {
+        // Keep the logs already on screen; the banner/monitor own the story.
+        el.activityState.textContent = "offline";
+        return;
+      }
       el.activityState.textContent = "locked";
       if (err.status === 401) {
         el.logTable.innerHTML = `<div class="log-empty">Unlock the vault to view the activity log.<br><br>
@@ -881,6 +1070,7 @@
     });
     el.newFolderBtn.addEventListener("click", openNewFolder);
     el.openQr.addEventListener("click", openQr);
+    el.retryConnection?.addEventListener("click", () => probeHealth());
     el.serverPill.addEventListener("click", openServerInfo);
     el.refreshLogs.addEventListener("click", loadLogs);
     el.viewButtons.forEach((b) => b.addEventListener("click", () => setView(b.dataset.viewmode)));
@@ -947,12 +1137,19 @@
     applyTheme();
     el.viewButtons.forEach((b) => b.classList.toggle("is-active", b.dataset.viewmode === state.view));
     bind();
+    startMonitor();
     skeleton();
     try {
       const session = await api("/api/session");
       state.session = session;
       await loadInfo();
     } catch (err) {
+      if (isNetworkError(err)) {
+        // The monitor owns this: banner + backoff probes + auto-refresh on
+        // reconnect. Just don't claim the vault is empty.
+        showUnreachableEmpty();
+        return;
+      }
       toast(err.message, "error");
       el.emptyState.hidden = false;
       el.fileArea.hidden = true;

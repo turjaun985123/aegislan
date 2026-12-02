@@ -112,6 +112,7 @@ import com.aegislan.app.DownloadItem
 import com.aegislan.app.DownloadStatus
 import com.aegislan.app.PreviewState
 import com.aegislan.app.UploadProgress
+import com.aegislan.app.data.ConnectionState
 import com.aegislan.app.data.LogEntry
 import com.aegislan.app.data.VaultEntry
 import com.aegislan.app.ui.components.AuroraBackdrop
@@ -229,6 +230,10 @@ fun VaultScreen(state: AppUiState, viewModel: AegisViewModel) {
                     state = state,
                     onRefresh = viewModel::refresh,
                     onSettings = { tab = 2 },
+                )
+                ConnectionBanner(
+                    connection = state.connection,
+                    onRetry = viewModel::reconnectNow,
                 )
                 when (tab) {
                     0 -> FilesTab(
@@ -351,6 +356,56 @@ fun VaultScreen(state: AppUiState, viewModel: AegisViewModel) {
 
     if (state.preview != null) {
         PreviewDialog(state = state, viewModel = viewModel)
+    }
+}
+
+@Composable
+private fun ConnectionBanner(
+    connection: ConnectionState,
+    onRetry: () -> Unit,
+) {
+    val message = when (connection) {
+        ConnectionState.CHECKING -> "Connection lost — checking…"
+        ConnectionState.RECONNECTING -> "Reconnecting to the server…"
+        ConnectionState.SERVER_UNAVAILABLE -> "Server unreachable — showing last known data"
+        ConnectionState.NETWORK_UNAVAILABLE -> "No local network — check Wi-Fi"
+        else -> return
+    }
+    val showRetry = connection == ConnectionState.SERVER_UNAVAILABLE ||
+        connection == ConnectionState.NETWORK_UNAVAILABLE ||
+        connection == ConnectionState.RECONNECTING
+    val isError = connection == ConnectionState.SERVER_UNAVAILABLE ||
+        connection == ConnectionState.NETWORK_UNAVAILABLE
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = if (isError) {
+            MaterialTheme.colorScheme.errorContainer
+        } else {
+            MaterialTheme.colorScheme.tertiaryContainer
+        },
+        contentColor = if (isError) {
+            MaterialTheme.colorScheme.onErrorContainer
+        } else {
+            MaterialTheme.colorScheme.onTertiaryContainer
+        },
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                message,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f),
+            )
+            if (showRetry) {
+                TextButton(onClick = onRetry) {
+                    Text("Retry")
+                }
+            }
+        }
     }
 }
 
@@ -485,6 +540,16 @@ private fun FilesTab(
         }
 
         item { Breadcrumbs(path = state.path, onNavigate = onNavigate) }
+
+        if (state.stale) {
+            item {
+                Text(
+                    "Last known data — may be out of date",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
 
         if (state.searching) {
             item {

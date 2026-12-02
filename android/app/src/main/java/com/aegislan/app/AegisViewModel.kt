@@ -2,7 +2,10 @@ package com.aegislan.app
 
 import android.app.Application
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.StatFs
 import android.provider.OpenableColumns
@@ -10,17 +13,23 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.aegislan.app.data.ApiClient
 import com.aegislan.app.data.ApiException
+import com.aegislan.app.data.ConnectionState
 import com.aegislan.app.data.DownloadStore
+import com.aegislan.app.data.FailureKind
 import com.aegislan.app.data.LanDiscovery
 import com.aegislan.app.data.SavedSession
 import com.aegislan.app.data.ScanResult
+import com.aegislan.app.data.ServerInfo
 import com.aegislan.app.data.TokenStore
 import com.aegislan.app.data.VaultEntry
+import com.aegislan.app.data.backoffDelayMs
+import com.aegislan.app.data.classifyHttp
 import com.aegislan.app.data.dedupeName
 import com.aegislan.app.data.sanitizeDownloadName
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,6 +51,44 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
 
     private var api: ApiClient? = null
 
+    // ---- Connectivity (W5, contract §4) ----
+    /** Last `instance_id` seen from /api/info; a change means the server restarted. */
+    private var lastInstanceId: String? = null
+
+    /** Attach that failed on transport and must be retried by the HealthMonitor. */
+    private var pendingAttach: PendingAttach? = null
+
+    /** Last word from the NetworkCallback; false means the device has no network. */
+    @Volatile
+    private var networkAvailable: Boolean = true
+
+    /** Deterministic jitter seed for reconnect backoff, derived from the server URL. */
+    private var probeSeed: Long = 0L
+
+    private val health = HealthMonitor()
+
+    private val connectivityManager: ConnectivityManager? =
+        app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            networkAvailable = true
+            onNetworkAvailable()
+        }
+
+        override fun onLost(network: Network) {
+            networkAvailable = false
+            onNetworkLost()
+        }
+
+        override fun onUnavailable() {
+            networkAvailable = false
+            onNetworkLost()
+        }
+    }
+
+    private data class PendingAttach(val url: String, val token: String?)
+
     // ---- Downloads (W4, contract §3) ----
     private val downloadJobs = mutableMapOf<Long, Job>()
     private val downloadEntries = mutableMapOf<Long, VaultEntry>()
@@ -50,7 +97,47 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
     private val downloadStore: DownloadStore by lazy { DownloadStore(getApplication()) }
 
     init {
+        // NetworkCallback lives for the ViewModel's lifetime, which here is
+        // the app lifetime (MainActivity holds the only ViewModel), so it is
+        // deliberately never unregistered. Registration is guarded: without
+        // ACCESS_NETWORK_STATE or on OEM quirks the state machine still works
+        // purely off probe results.
+        runCatching { connectivityManager?.registerDefaultNetworkCallback(networkCallback) }
         restoreSession()
+    }
+
+    private fun onNetworkLost() {
+        when (_state.value.connection) {
+            ConnectionState.CONNECTED, ConnectionState.CHECKING,
+            ConnectionState.RECONNECTING, ConnectionState.SERVER_UNAVAILABLE ->
+                _state.update {
+                    it.copy(connection = ConnectionState.NETWORK_UNAVAILABLE, stale = true)
+                }
+            else -> Unit
+        }
+    }
+
+    private fun onNetworkAvailable() {
+        when (_state.value.connection) {
+            ConnectionState.NETWORK_UNAVAILABLE, ConnectionState.SERVER_UNAVAILABLE,
+            ConnectionState.RECONNECTING -> {
+                if (_state.value.phase == Phase.Connected) {
+                    _state.update { it.copy(connection = ConnectionState.CHECKING) }
+                }
+                health.kick()
+            }
+            ConnectionState.CONNECTED -> if (_state.value.stale) health.kick()
+            else -> Unit
+        }
+    }
+
+    /** Manual retry (UI button): cancels any backoff wait and probes now. */
+    fun reconnectNow() {
+        if (api == null && pendingAttach == null) return
+        if (_state.value.connection == ConnectionState.CONNECTED) {
+            _state.update { it.copy(connection = ConnectionState.CHECKING) }
+        }
+        health.kick()
     }
 
     private fun restoreSession() {
@@ -59,16 +146,29 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(phase = Phase.Disconnected) }
             return
         }
-        viewModelScope.launch { attach(saved.serverUrl, saved.token) }
+        viewModelScope.launch { attach(saved.serverUrl, saved.token, restoring = true) }
     }
 
     fun connect(url: String, pin: String) {
         viewModelScope.launch {
-            _state.update { it.copy(phase = Phase.Restoring, error = null, notice = null) }
+            _state.update {
+                it.copy(
+                    phase = Phase.Restoring,
+                    connection = ConnectionState.CONNECTING,
+                    error = null,
+                    notice = null,
+                )
+            }
             val normalized = try {
                 ApiClient.normalizeServerUrl(url)
             } catch (e: Exception) {
-                _state.update { it.copy(phase = Phase.Disconnected, error = friendly(e)) }
+                _state.update {
+                    it.copy(
+                        phase = Phase.Disconnected,
+                        connection = ConnectionState.DISCONNECTED,
+                        error = friendly(e),
+                    )
+                }
                 return@launch
             }
             try {
@@ -79,7 +179,12 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
                 attach(normalized, token)
             } catch (e: Exception) {
                 _state.update {
-                    it.copy(phase = Phase.Disconnected, serverUrl = normalized, error = friendly(e))
+                    it.copy(
+                        phase = Phase.Disconnected,
+                        connection = ConnectionState.DISCONNECTED,
+                        serverUrl = normalized,
+                        error = friendly(e),
+                    )
                 }
             }
         }
@@ -87,11 +192,24 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
 
     fun connectOpen(url: String) {
         viewModelScope.launch {
-            _state.update { it.copy(phase = Phase.Restoring, error = null, notice = null) }
+            _state.update {
+                it.copy(
+                    phase = Phase.Restoring,
+                    connection = ConnectionState.CONNECTING,
+                    error = null,
+                    notice = null,
+                )
+            }
             val normalized = try {
                 ApiClient.normalizeServerUrl(url)
             } catch (e: Exception) {
-                _state.update { it.copy(phase = Phase.Disconnected, error = friendly(e)) }
+                _state.update {
+                    it.copy(
+                        phase = Phase.Disconnected,
+                        connection = ConnectionState.DISCONNECTED,
+                        error = friendly(e),
+                    )
+                }
                 return@launch
             }
             attach(normalized, null)
@@ -109,7 +227,13 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
     fun connectWithTicket(pair: ScanResult.Pair) {
         viewModelScope.launch {
             _state.update {
-                it.copy(phase = Phase.Restoring, serverUrl = pair.url, error = null, notice = null)
+                it.copy(
+                    phase = Phase.Restoring,
+                    connection = ConnectionState.CONNECTING,
+                    serverUrl = pair.url,
+                    error = null,
+                    notice = null,
+                )
             }
             val normalized = try {
                 ApiClient.normalizeServerUrl(pair.url)
@@ -117,6 +241,7 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update {
                     it.copy(
                         phase = Phase.Disconnected,
+                        connection = ConnectionState.DISCONNECTED,
                         serverUrl = pair.url,
                         error = friendly(e),
                         focusPin = true,
@@ -162,6 +287,7 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
         _state.update {
             it.copy(
                 phase = Phase.Disconnected,
+                connection = ConnectionState.DISCONNECTED,
                 serverUrl = normalizedUrl,
                 error = null,
                 notice = message,
@@ -188,7 +314,12 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
                 bootstrap.close()
                 tokenStore.save(url, token)
                 attach(url, token)
-                _state.update { it.copy(notice = "Vault unlocked") }
+                // attach() no longer throws on transport failure (it schedules
+                // HealthMonitor retries instead), so only claim success when
+                // the attach actually landed.
+                if (_state.value.phase == Phase.Connected) {
+                    _state.update { it.copy(notice = "Vault unlocked") }
+                }
             } catch (e: Exception) {
                 _state.update { it.copy(notice = friendly(e)) }
             }
@@ -216,18 +347,44 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun attach(url: String, token: String?) {
+    private suspend fun attach(
+        url: String,
+        token: String?,
+        restoring: Boolean = false,
+        retry: Boolean = false,
+    ) {
+        if (!retry) {
+            _state.update {
+                it.copy(
+                    connection = if (restoring) {
+                        ConnectionState.RESTORING
+                    } else {
+                        ConnectionState.CONNECTING
+                    },
+                )
+            }
+        }
+        probeSeed = url.hashCode().toLong()
         val bootstrap = ApiClient(url, token)
         try {
             val info = withContext(Dispatchers.IO) { bootstrap.info() }
             val effectiveToken = token?.takeIf { info.authenticated }
             if (info.readRequiresAuth && effectiveToken == null) {
+                // The server answered and confirmed this session is not
+                // authenticated — a confirmed auth state, so clearing the
+                // stored token here is allowed (INVARIANT 1 covers transport
+                // failures only).
                 bootstrap.close()
                 tokenStore.clear()
+                pendingAttach = null
+                health.stop()
                 _state.update {
                     it.copy(
                         phase = Phase.Disconnected,
+                        connection = ConnectionState.AUTH_REQUIRED,
                         serverUrl = url,
+                        token = null,
+                        stale = false,
                         error = "This vault is locked. Enter the pairing PIN shown on the server.",
                     )
                 }
@@ -237,9 +394,14 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
             api?.close()
             api = ApiClient(url, effectiveToken)
             if (effectiveToken == null && token != null) tokenStore.clear()
+            pendingAttach = null
+            health.reset()
+            if (info.instanceId.isNotBlank()) lastInstanceId = info.instanceId
             _state.update {
                 it.copy(
                     phase = Phase.Connected,
+                    connection = ConnectionState.CONNECTED,
+                    stale = false,
                     serverUrl = url,
                     token = effectiveToken,
                     info = info,
@@ -255,9 +417,38 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
             }
             loadDirectory("/")
         } catch (e: Exception) {
-            bootstrap.close()
-            if (token != null) tokenStore.clear()
-            _state.update { it.copy(phase = Phase.Disconnected, serverUrl = url, error = friendly(e)) }
+            if (e is CancellationException) {
+                bootstrap.close()
+                throw e
+            }
+            if (health.classify(e) == FailureKind.UNAUTHORIZED) {
+                bootstrap.close()
+                expireSession()
+                return
+            }
+            // INVARIANT 1 (contract §4): a transport failure NEVER clears the
+            // token. The bootstrap client is kept as the probe client, the
+            // attach is queued as pending, and the HealthMonitor retries it
+            // with backoff until the server answers or auth is confirmed dead.
+            api?.close()
+            api = bootstrap
+            pendingAttach = PendingAttach(url, token)
+            _state.update {
+                it.copy(
+                    phase = Phase.Disconnected,
+                    connection = when {
+                        !networkAvailable -> ConnectionState.NETWORK_UNAVAILABLE
+                        retry -> ConnectionState.RECONNECTING
+                        else -> ConnectionState.SERVER_UNAVAILABLE
+                    },
+                    serverUrl = url,
+                    token = token,
+                    stale = it.entries.isNotEmpty(),
+                    loading = false,
+                    error = friendly(e),
+                )
+            }
+            health.schedule()
         }
     }
 
@@ -320,12 +511,42 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshInfo() {
         val client = api ?: return
         viewModelScope.launch {
-            runCatching { withContext(Dispatchers.IO) { client.info() } }
-                .onSuccess { info -> _state.update { it.copy(info = info) } }
+            try {
+                val info = withContext(Dispatchers.IO) { client.info() }
+                val restarted = info.instanceId.isNotBlank() &&
+                    lastInstanceId != null && info.instanceId != lastInstanceId
+                if (restarted && _state.value.connection == ConnectionState.CONNECTED) {
+                    // ServerRestarted: let the HealthMonitor probe revalidate
+                    // the session and emit the one-shot notice; it owns
+                    // lastInstanceId, so don't consume the change here.
+                    health.beginCheck()
+                } else {
+                    if (info.instanceId.isNotBlank()) lastInstanceId = info.instanceId
+                    _state.update { it.copy(info = info) }
+                }
+            } catch (e: Exception) {
+                // Failures are no longer swallowed: while connected they enter
+                // the state machine (CHECKING -> probe -> backoff).
+                if (_state.value.connection == ConnectionState.CONNECTED ||
+                    _state.value.connection == ConnectionState.CHECKING
+                ) {
+                    handleError(e)
+                }
+            }
         }
     }
 
+    /** Contract §4: mutations are blocked with a reason while not Connected. */
+    private fun requireConnectedForMutation(): Boolean {
+        if (_state.value.connection == ConnectionState.CONNECTED) return true
+        _state.update {
+            it.copy(notice = "Not connected — changes are paused until the connection is restored")
+        }
+        return false
+    }
+
     fun createFolder(name: String) {
+        if (!requireConnectedForMutation()) return
         val client = api ?: return
         val parent = _state.value.path
         viewModelScope.launch {
@@ -340,6 +561,7 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun renameEntry(entry: VaultEntry, newName: String) {
+        if (!requireConnectedForMutation()) return
         val client = api ?: return
         viewModelScope.launch {
             try {
@@ -353,6 +575,7 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteEntry(entry: VaultEntry) {
+        if (!requireConnectedForMutation()) return
         val client = api ?: return
         viewModelScope.launch {
             try {
@@ -375,6 +598,7 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun upload(uris: List<Uri>) {
+        if (!requireConnectedForMutation()) return
         val client = api ?: return
         if (uris.isEmpty()) return
         val app = getApplication<Application>()
@@ -755,6 +979,9 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
 
     fun logout() {
         val client = api
+        health.stop()
+        pendingAttach = null
+        lastInstanceId = null
         viewModelScope.launch {
             withContext(Dispatchers.IO) { runCatching { client?.logout() } }
             client?.close()
@@ -772,21 +999,258 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { current -> current.copy(uploads = current.uploads.filterNot { it.done }) }
     }
 
+    /** Every request failure routes through the HealthMonitor classifier. */
     private fun handleError(e: Exception) {
-        val message = friendly(e)
-        if (e is ApiException && e.statusCode == 401) {
-            tokenStore.clear()
+        health.onFailure(e)
+    }
+
+    /**
+     * AUTH_EXPIRED path. Together with attach()'s server-confirmed
+     * unauthenticated branch and explicit logout, this is the ONLY place the
+     * stored token is cleared — and only because a probe/request actually
+     * returned 401 (INVARIANT 1). The old ApiClient is closed and dropped so
+     * no dead-token client lingers (the old code kept phase=Connected with a
+     * cleared token: the zombie-Connected bug).
+     */
+    private fun expireSession() {
+        health.stop()
+        pendingAttach = null
+        tokenStore.clear()
+        api?.close()
+        api = null
+        _state.update {
+            it.copy(
+                phase = Phase.Disconnected,
+                connection = ConnectionState.AUTH_EXPIRED,
+                token = null,
+                stale = false,
+                loading = false,
+                logsLoading = false,
+                info = it.info?.copy(authenticated = false, canWrite = false),
+                error = "Session expired — enter the PIN again",
+                notice = null,
+            )
+        }
+    }
+
+    /**
+     * HealthMonitor (contract §4): the single owner of connectivity state.
+     * Private inner logic of the ViewModel — not a separate public class.
+     * Every network result is classified before any UI string is produced;
+     * ground truth is the GET /api/info probe, with ApiClient.session() wired
+     * in as the cheap auth-validity check.
+     *
+     * Invariants enforced here:
+     *  1. The token is cleared ONLY on a confirmed 401 / server-confirmed
+     *     unauthenticated response — never on a transport failure.
+     *  2. Entries are never blanked on failure: they are kept and flagged
+     *     `stale` while probes run.
+     */
+    private inner class HealthMonitor {
+        var attempt: Int = 0
+        private var job: Job? = null
+
+        fun classify(e: Throwable): FailureKind = when (e) {
+            is ApiException -> classifyHttp(e.statusCode)
+            is SocketTimeoutException -> FailureKind.TIMEOUT
+            is ConnectException, is UnknownHostException -> FailureKind.UNREACHABLE
+            is IOException -> if (networkAvailable) {
+                FailureKind.UNREACHABLE
+            } else {
+                FailureKind.NO_NETWORK
+            }
+            else -> FailureKind.UNKNOWN
+        }
+
+        fun stop() {
+            job?.cancel()
+            job = null
+        }
+
+        fun reset() {
+            attempt = 0
+            stop()
+        }
+
+        /** Cancel any pending backoff and probe/attach again immediately. */
+        fun kick() {
+            stop()
+            attempt = 0
+            if (pendingAttach != null) schedule() else beginCheck()
+        }
+
+        /** A request failed while (possibly) connected: classify + transition. */
+        fun onFailure(e: Exception) {
+            if (e is CancellationException) return
+            if (classify(e) == FailureKind.UNAUTHORIZED) {
+                expireSession()
+                return
+            }
+            when (_state.value.connection) {
+                ConnectionState.CONNECTED, ConnectionState.CHECKING,
+                ConnectionState.RECONNECTING -> {
+                    // INVARIANT 2: entries stay on screen, flagged stale.
+                    _state.update {
+                        it.copy(
+                            connection = ConnectionState.CHECKING,
+                            stale = true,
+                            loading = false,
+                            logsLoading = false,
+                            notice = friendly(e),
+                        )
+                    }
+                    beginCheck()
+                }
+                else -> _state.update {
+                    it.copy(loading = false, logsLoading = false, notice = friendly(e))
+                }
+            }
+        }
+
+        /** Immediate probe from a connected-ish state; failure enters the loop. */
+        fun beginCheck() {
+            if (job?.isActive == true || api == null) return
+            job = viewModelScope.launch {
+                if (!probe()) runLoop()
+            }
+        }
+
+        /** Schedule the backoff loop (pending attach retry / periodic probes). */
+        fun schedule() {
+            if (job?.isActive == true) return
+            job = viewModelScope.launch { runLoop() }
+        }
+
+        private suspend fun runLoop() {
+            while (true) {
+                val resting = attempt >= RESTING_AFTER_ATTEMPTS
+                delay(
+                    if (resting) {
+                        RESTING_PROBE_MS
+                    } else {
+                        backoffDelayMs(attempt, probeSeed)
+                    },
+                )
+                attempt++
+                val done = if (pendingAttach != null) {
+                    val pending = pendingAttach!!
+                    attach(pending.url, pending.token, retry = true)
+                    // attach() clears pendingAttach on success and on any
+                    // terminal auth outcome; still set means keep retrying.
+                    pendingAttach == null
+                } else {
+                    probe()
+                }
+                if (done) break
+                // Terminal state reached (e.g. expireSession dropped the
+                // client): nothing left to probe with.
+                if (api == null && pendingAttach == null) break
+            }
+        }
+
+        /**
+         * One ground-truth probe: GET /api/info, plus ApiClient.session() as
+         * the auth-validity check. Returns true when CONNECTED was restored.
+         */
+        suspend fun probe(): Boolean {
+            val client = api ?: return false
+            val info = try {
+                withContext(Dispatchers.IO) { client.info() }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                onProbeFailure(e)
+                return false
+            }
+            val sessionAuth: Boolean? = try {
+                withContext(Dispatchers.IO) { client.session() }
+                    .optBoolean("authenticated", false)
+            } catch (e: ApiException) {
+                if (e.statusCode == 401) {
+                    expireSession()
+                    return false
+                }
+                null
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                // info() already proved reachability; session() is best-effort.
+                null
+            }
+            onProbeSuccess(info, sessionAuth)
+            return _state.value.connection == ConnectionState.CONNECTED
+        }
+
+        private fun onProbeFailure(e: Exception) {
+            val kind = classify(e)
+            if (kind == FailureKind.UNAUTHORIZED) {
+                expireSession()
+                return
+            }
+            // Phase is deliberately untouched: a connected vault stays on
+            // screen (stale), a disconnected one stays on the Connect screen.
             _state.update {
                 it.copy(
-                    token = null,
-                    info = it.info?.copy(authenticated = false, canWrite = false),
+                    connection = when {
+                        !networkAvailable || kind == FailureKind.NO_NETWORK ->
+                            ConnectionState.NETWORK_UNAVAILABLE
+                        attempt >= RESTING_AFTER_ATTEMPTS ->
+                            ConnectionState.SERVER_UNAVAILABLE
+                        else -> ConnectionState.RECONNECTING
+                    },
+                    stale = true,
                     loading = false,
-                    logsLoading = false,
-                    notice = "Session expired. Unlock again to continue.",
                 )
             }
-        } else {
-            _state.update { it.copy(loading = false, logsLoading = false, notice = message) }
+        }
+
+        private fun onProbeSuccess(info: ServerInfo, sessionAuth: Boolean?) {
+            // ServerRestarted is transient: an instance_id change produces a
+            // one-shot notice, and the resting state follows revalidation.
+            val restarted = info.instanceId.isNotBlank() &&
+                lastInstanceId != null && info.instanceId != lastInstanceId
+            if (info.instanceId.isNotBlank()) lastInstanceId = info.instanceId
+            val heldToken = _state.value.token
+            val authenticated = sessionAuth ?: info.authenticated
+            if (heldToken != null && !authenticated) {
+                if (info.readRequiresAuth) {
+                    expireSession()
+                    return
+                }
+                // The server confirmed (HTTP 200) the token is no longer
+                // valid, but reads are open: drop the dead token, rebuild the
+                // client without it, and continue unauthenticated — exactly
+                // attach()'s semantics. Confirmed auth state, not transport.
+                tokenStore.clear()
+                api?.close()
+                api = ApiClient(_state.value.serverUrl, null)
+                _state.update { it.copy(token = null) }
+            }
+            val wasConnected = _state.value.phase == Phase.Connected
+            val wasStale = _state.value.stale
+            attempt = 0
+            _state.update { s ->
+                s.copy(
+                    phase = Phase.Connected,
+                    connection = ConnectionState.CONNECTED,
+                    stale = false,
+                    info = info,
+                    error = null,
+                    notice = when {
+                        restarted -> "Server restarted — session revalidated"
+                        !wasConnected -> "Reconnected"
+                        else -> s.notice
+                    },
+                )
+            }
+            if (!wasConnected || wasStale || restarted) {
+                loadDirectory(_state.value.path)
+            }
+        }
+
+        private companion object {
+            /** Attempts 0..5 use the backoff schedule; beyond that the state
+             *  rests at SERVER_UNAVAILABLE with periodic 30s probes. */
+            const val RESTING_AFTER_ATTEMPTS = 6
+            const val RESTING_PROBE_MS = 30_000L
         }
     }
 

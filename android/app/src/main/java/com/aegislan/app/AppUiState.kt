@@ -1,5 +1,6 @@
 package com.aegislan.app
 
+import com.aegislan.app.data.ConnectionState
 import com.aegislan.app.data.DiscoveredServer
 import com.aegislan.app.data.LogEntry
 import com.aegislan.app.data.ServerInfo
@@ -36,6 +37,17 @@ data class PreviewState(
 
 data class AppUiState(
     val phase: Phase = Phase.Restoring,
+    /**
+     * Connectivity state machine (W1 contract §4), owned by the ViewModel's
+     * HealthMonitor. [phase] remains the screen-routing field and is derived
+     * from [connection] at each transition: Connected -> Phase.Connected;
+     * AuthRequired/AuthExpired -> Phase.Disconnected with error text;
+     * Checking/Reconnecting/ServerUnavailable/NetworkUnavailable keep the
+     * current phase so a connected vault stays on screen, flagged [stale].
+     */
+    val connection: ConnectionState = ConnectionState.DISCONNECTED,
+    /** True when the shown entries/info may be out of date (probe failing). */
+    val stale: Boolean = false,
     val serverUrl: String = "",
     val token: String? = null,
     val info: ServerInfo? = null,

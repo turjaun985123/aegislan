@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.sp
 import com.aegislan.app.AegisViewModel
 import com.aegislan.app.AppUiState
 import com.aegislan.app.Phase
+import com.aegislan.app.data.ConnectionState
 import com.aegislan.app.data.DiscoveredServer
 import com.aegislan.app.data.ScanResult
 import com.aegislan.app.ui.components.AuroraBackdrop
@@ -287,6 +288,19 @@ fun ConnectScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                         )
+                    }
+                }
+
+                if (state.connection == ConnectionState.SERVER_UNAVAILABLE ||
+                    state.connection == ConnectionState.NETWORK_UNAVAILABLE
+                ) {
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedButton(
+                        onClick = viewModel::reconnectNow,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text("Retry connection")
                     }
                 }
 

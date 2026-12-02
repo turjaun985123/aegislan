@@ -56,8 +56,9 @@
 
       <div class="sidebar-foot">
         <button class="server-pill" id="serverPill" type="button" title="Connection details">
-          <span class="live-dot"></span>
+          <span class="live-dot" data-connection-dot></span>
           <span id="serverMode">balanced</span>
+          <span class="server-conn" id="serverConn">Checking connection…</span>
           <svg class="icon icon-sm" aria-hidden="true"><use href="#i-wifi"></use></svg>
         </button>
         <button class="qr-card" id="openQr" type="button">
@@ -98,11 +99,15 @@
       </header>
 
       <div class="page">
+        <div class="offline-banner" id="offlineBanner" hidden role="alert">
+          <span>Can't reach the AegisLAN server. Showing the last known listing.</span>
+          <button class="btn" id="retryConnection" type="button">Retry</button>
+        </div>
         <section class="status-strip" id="statusStrip">
           <div class="status-main">
-            <span class="live-dot" aria-hidden="true"></span>
+            <span class="live-dot" data-connection-dot aria-hidden="true"></span>
             <div>
-              <span class="eyebrow">LIVE VAULT</span>
+              <span class="eyebrow" id="connectionLabel">Checking connection…</span>
               <h1 id="pageTitle">Files</h1>
             </div>
           </div>
@@ -143,6 +148,7 @@
             <strong>Drop to upload</strong>
             <span>Files land in the current folder</span>
           </div>
+          <div class="stale-note" id="staleNote" hidden>Last known data — the server is unreachable, so this listing may be out of date.</div>
           <div class="file-area" id="fileArea" aria-live="polite"></div>
           <div class="empty" id="emptyState" hidden>
             <div class="empty-art" aria-hidden="true">

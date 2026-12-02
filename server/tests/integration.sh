@@ -254,5 +254,52 @@ ok "unknown Host header rejected"
 expect_status 200 -H "Host: 127.0.0.1:$PORT" "$BASE/api/health"
 ok "LAN Host header accepted"
 
+# --- Server restart: sessions are in-memory and instance_id is per-process,
+# so a restart must invalidate old tokens, mint a fresh instance_id, and still
+# accept a fresh PIN auth on the same port with the same arguments. ---
+
+expect_status 200 -H "$AUTH" "$BASE/api/info"
+OLD_INSTANCE_ID="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["instance_id"])' "$BODY")"
+[[ -n "$OLD_INSTANCE_ID" ]] || fail "info did not return an instance_id before restart"
+ok "captured instance_id before restart"
+
+kill "$PID" 2>/dev/null || true
+wait "$PID" 2>/dev/null || true
+PID=""
+ok "server stopped for restart"
+
+( cd "$VAULT" && exec "$BIN" --port "$PORT" --pin 123456 --no-discovery --no-qr --no-banner ) \
+    >>"$LOG" 2>&1 &
+PID=$!
+
+ready=0
+for _ in $(seq 1 60); do
+    if curl -fsS --max-time 1 "$BASE/api/health" >/dev/null 2>&1; then
+        ready=1
+        break
+    fi
+    sleep 0.15
+done
+[[ "$ready" == 1 ]] || fail "server did not restart"
+ok "server restarted on port $PORT"
+
+expect_status 401 -H "$AUTH" "$BASE/api/logs?limit=20"
+ok "old token rejected after restart (sessions are in-memory)"
+
+expect_status 200 "$BASE/api/info"
+NEW_INSTANCE_ID="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["instance_id"])' "$BODY")"
+[[ -n "$NEW_INSTANCE_ID" ]] || fail "info did not return an instance_id after restart"
+[[ "$NEW_INSTANCE_ID" != "$OLD_INSTANCE_ID" ]] || fail "instance_id did not change after restart"
+ok "instance_id changed after restart"
+
+expect_status 200 -X POST "$BASE/api/auth" -H 'X-AegisLAN: 1' \
+    --data-binary '{"pin":"123456"}'
+NEW_TOKEN="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["token"])' "$BODY")"
+[[ -n "$NEW_TOKEN" ]] || fail "re-auth after restart did not return a token"
+ok "re-auth with PIN after restart issued a token"
+
+expect_status 200 -H "Authorization: Bearer $NEW_TOKEN" "$BASE/api/info"
+ok "new token works after restart (server fully functional)"
+
 echo
 echo "integration probe passed"
