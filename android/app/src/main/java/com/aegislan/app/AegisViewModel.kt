@@ -1246,12 +1246,12 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
-        private companion object {
-            /** Attempts 0..5 use the backoff schedule; beyond that the state
-             *  rests at SERVER_UNAVAILABLE with periodic 30s probes. */
-            const val RESTING_AFTER_ATTEMPTS = 6
-            const val RESTING_PROBE_MS = 30_000L
-        }
+        // NOTE: plain vals, not a companion object — Kotlin prohibits
+        // companion objects inside inner classes.
+        /** Attempts 0..5 use the backoff schedule; beyond that the state
+         *  rests at SERVER_UNAVAILABLE with periodic 30s probes. */
+        private val RESTING_AFTER_ATTEMPTS = 6
+        private val RESTING_PROBE_MS = 30_000L
     }
 
     private fun friendly(e: Throwable): String = when (e) {
