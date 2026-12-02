@@ -46,6 +46,11 @@ import java.util.UUID
 
 class AegisViewModel(app: Application) : AndroidViewModel(app) {
     private val tokenStore = TokenStore(app)
+
+    // Theme override (W7): a non-sensitive UI preference, so it lives in
+    // plain SharedPreferences — NOT in TokenStore, which is for secrets.
+    private val uiPrefs = app.getSharedPreferences("aegislan.ui", Context.MODE_PRIVATE)
+
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
@@ -103,7 +108,18 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
         // ACCESS_NETWORK_STATE or on OEM quirks the state machine still works
         // purely off probe results.
         runCatching { connectivityManager?.registerDefaultNetworkCallback(networkCallback) }
+        _state.update { it.copy(themeMode = readThemeMode()) }
         restoreSession()
+    }
+
+    private fun readThemeMode(): ThemeMode = runCatching {
+        ThemeMode.valueOf(uiPrefs.getString("theme_mode", null) ?: ThemeMode.SYSTEM.name)
+    }.getOrDefault(ThemeMode.SYSTEM)
+
+    /** Theme override (W7): updates state and persists to plain UI prefs. */
+    fun setThemeMode(mode: ThemeMode) {
+        _state.update { it.copy(themeMode = mode) }
+        uiPrefs.edit().putString("theme_mode", mode.name).apply()
     }
 
     private fun onNetworkLost() {
@@ -987,7 +1003,11 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
             client?.close()
             api = null
             tokenStore.clear()
-            _state.value = AppUiState(phase = Phase.Disconnected)
+            // Preserve the theme override across the state reset (W7).
+            _state.value = AppUiState(
+                phase = Phase.Disconnected,
+                themeMode = _state.value.themeMode,
+            )
         }
     }
 

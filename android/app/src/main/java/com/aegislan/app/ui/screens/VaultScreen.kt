@@ -7,6 +7,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +27,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -35,6 +41,9 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Clear
@@ -44,6 +53,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Logout
@@ -53,10 +63,15 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material.icons.rounded.ViewList
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -99,6 +114,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -111,6 +127,7 @@ import com.aegislan.app.AppUiState
 import com.aegislan.app.DownloadItem
 import com.aegislan.app.DownloadStatus
 import com.aegislan.app.PreviewState
+import com.aegislan.app.ThemeMode
 import com.aegislan.app.UploadProgress
 import com.aegislan.app.data.ConnectionState
 import com.aegislan.app.data.LogEntry
@@ -160,7 +177,7 @@ fun VaultScreen(state: AppUiState, viewModel: AegisViewModel) {
         viewModel.consumeNotice()
     }
     LaunchedEffect(tab) {
-        if (tab == 1) viewModel.loadLogs()
+        if (tab == 2) viewModel.loadLogs()
     }
 
     fun navigate(path: String) {
@@ -195,13 +212,34 @@ fun VaultScreen(state: AppUiState, viewModel: AegisViewModel) {
                     NavigationBarItem(
                         selected = tab == 1,
                         onClick = { tab = 1 },
-                        icon = { Icon(Icons.Rounded.History, contentDescription = null) },
-                        label = { Text("Activity") },
+                        icon = {
+                            val activeDownloads = state.downloads.count {
+                                it.status == DownloadStatus.QUEUED ||
+                                    it.status == DownloadStatus.RUNNING
+                            }
+                            BadgedBox(
+                                badge = {
+                                    if (activeDownloads > 0) {
+                                        Badge { Text(activeDownloads.toString()) }
+                                    }
+                                },
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = null)
+                            }
+                        },
+                        label = { Text("Downloads") },
                         colors = navColors(),
                     )
                     NavigationBarItem(
                         selected = tab == 2,
                         onClick = { tab = 2 },
+                        icon = { Icon(Icons.Rounded.History, contentDescription = null) },
+                        label = { Text("Activity") },
+                        colors = navColors(),
+                    )
+                    NavigationBarItem(
+                        selected = tab == 3,
+                        onClick = { tab = 3 },
                         icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
                         label = { Text("Settings") },
                         colors = navColors(),
@@ -229,7 +267,7 @@ fun VaultScreen(state: AppUiState, viewModel: AegisViewModel) {
                 VaultHeader(
                     state = state,
                     onRefresh = viewModel::refresh,
-                    onSettings = { tab = 2 },
+                    onSettings = { tab = 3 },
                 )
                 ConnectionBanner(
                     connection = state.connection,
@@ -257,13 +295,23 @@ fun VaultScreen(state: AppUiState, viewModel: AegisViewModel) {
                         onOpenDownloaded = viewModel::openDownloaded,
                         onShareDownloaded = viewModel::shareDownloaded,
                         onClearFinished = viewModel::clearFinishedUploads,
+                        onDeleteConfirmed = viewModel::deleteEntry,
                     )
-                    1 -> ActivityTab(
+                    1 -> DownloadsTab(
+                        state = state,
+                        onCancelDownload = viewModel::cancelDownload,
+                        onRetryDownload = viewModel::retryDownload,
+                        onOpenDownloaded = viewModel::openDownloaded,
+                        onShareDownloaded = viewModel::shareDownloaded,
+                    )
+                    2 -> ActivityTab(
                         state = state,
                         onRefresh = viewModel::loadLogs,
                     )
                     else -> SettingsTab(
                         state = state,
+                        themeMode = state.themeMode,
+                        onThemeMode = viewModel::setThemeMode,
                         onRefreshInfo = viewModel::refreshInfo,
                         onLogout = { confirmLogout = true },
                     )
@@ -462,6 +510,7 @@ private fun VaultHeader(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FilesTab(
     state: AppUiState,
@@ -481,78 +530,235 @@ private fun FilesTab(
     onOpenDownloaded: (DownloadItem) -> Unit,
     onShareDownloaded: (DownloadItem) -> Unit,
     onClearFinished: () -> Unit,
+    onDeleteConfirmed: (VaultEntry) -> Unit,
 ) {
     var menuFor by remember { mutableStateOf<String?>(null) }
+    var sortKey by rememberSaveable { mutableStateOf("Name") }
+    var sortAsc by rememberSaveable { mutableStateOf(true) }
+    var sortMenuOpen by remember { mutableStateOf(false) }
+    var gridMode by rememberSaveable { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var confirmMultiDelete by remember { mutableStateOf(false) }
+    val selectionMode = selected.isNotEmpty()
+    val selectedEntries = state.entries.filter { it.path in selected }
 
     LaunchedEffect(query) {
         if (query.isBlank()) return@LaunchedEffect
         delay(350)
         onSearch(query)
     }
+    // Drop selections for entries that are no longer on screen.
+    LaunchedEffect(state.path, state.entries) {
+        val paths = state.entries.map { it.path }.toSet()
+        selected = selected.intersect(paths)
+    }
+    BackHandler(enabled = selectionMode) { selected = emptySet() }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 112.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp),
-    ) {
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text("Search this vault") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    leadingIcon = {
-                        Icon(
-                            Icons.Rounded.Search,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    },
-                    trailingIcon = {
-                        if (query.isNotEmpty()) {
-                            IconButton(onClick = onClearSearch) {
-                                Icon(Icons.Rounded.Clear, contentDescription = "Clear search")
-                            }
-                        }
-                    },
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Text,
-                        imeAction = ImeAction.Search,
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onSearch = { if (query.isNotBlank()) onSearch(query) },
-                    ),
-                    colors = searchColors(),
+    val sortedEntries = remember(state.entries, sortKey, sortAsc) {
+        val keyComparator: Comparator<VaultEntry> = when (sortKey) {
+            "Size" -> compareBy { it.size }
+            "Date" -> compareBy { it.modifiedMs }
+            "Type" -> compareBy<VaultEntry> { it.kind }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            else -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+        }
+        val directed = if (sortAsc) keyComparator else keyComparator.reversed()
+        state.entries.sortedWith(
+            compareBy<VaultEntry> { if (it.isDir) 0 else 1 }.then(directed),
+        )
+    }
+
+    fun openEntry(entry: VaultEntry) {
+        menuFor = null
+        if (entry.isDir) onNavigate(entry.path) else onPreview(entry)
+    }
+    fun toggleSelected(entry: VaultEntry) {
+        selected = if (entry.path in selected) selected - entry.path else selected + entry.path
+    }
+
+    if (confirmMultiDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmMultiDelete = false },
+            title = { Text("Delete ${selectedEntries.size} items?") },
+            text = {
+                Text(
+                    "The selected files and folders will be removed from the vault. This cannot be undone.",
+                    style = MaterialTheme.typography.bodyMedium,
                 )
-                Spacer(Modifier.width(8.dp))
-                FilledTonalIconButton(
-                    onClick = onNewFolder,
-                    enabled = state.canWrite,
-                    modifier = Modifier.size(54.dp),
-                    shape = RoundedCornerShape(16.dp),
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        selectedEntries.forEach(onDeleteConfirmed)
+                        selected = emptySet()
+                        confirmMultiDelete = false
+                    },
                 ) {
-                    Icon(Icons.Rounded.CreateNewFolder, contentDescription = "New folder")
+                    Text("Delete", color = Rose)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmMultiDelete = false }) { Text("Cancel") }
+            },
+            shape = RoundedCornerShape(22.dp),
+        )
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        if (selectionMode) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = { selected = emptySet() }) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Exit selection")
+                }
+                Text(
+                    "${selected.size} selected",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                    onClick = {
+                        selectedEntries.filter { !it.isDir }.forEach(onDownload)
+                        selected = emptySet()
+                    },
+                    enabled = selectedEntries.any { !it.isDir },
+                ) {
+                    Icon(Icons.Rounded.Download, contentDescription = "Download selected")
+                }
+                IconButton(
+                    onClick = { confirmMultiDelete = true },
+                    enabled = state.canWrite,
+                ) {
+                    Icon(
+                        Icons.Rounded.Delete,
+                        contentDescription = "Delete selected",
+                        tint = if (state.canWrite) Rose else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
 
-        item { Breadcrumbs(path = state.path, onNavigate = onNavigate) }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                modifier = Modifier.weight(1f),
+                placeholder = { Text("Search this vault") },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                leadingIcon = {
+                    Icon(
+                        Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = onClearSearch) {
+                            Icon(Icons.Rounded.Clear, contentDescription = "Clear search")
+                        }
+                    }
+                },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Text,
+                    imeAction = ImeAction.Search,
+                ),
+                keyboardActions = KeyboardActions(
+                    onSearch = { if (query.isNotBlank()) onSearch(query) },
+                ),
+                colors = searchColors(),
+            )
+            Spacer(Modifier.width(8.dp))
+            FilledTonalIconButton(
+                onClick = onNewFolder,
+                enabled = state.canWrite,
+                modifier = Modifier.size(54.dp),
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Icon(Icons.Rounded.CreateNewFolder, contentDescription = "New folder")
+            }
+        }
 
-        if (state.stale) {
-            item {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box {
+                Surface(
+                    onClick = { sortMenuOpen = true },
+                    shape = RoundedCornerShape(99.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Rounded.Sort, null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            "$sortKey ${if (sortAsc) "↑" else "↓"}",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
+                DropdownMenu(
+                    expanded = sortMenuOpen,
+                    onDismissRequest = { sortMenuOpen = false },
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = MaterialTheme.colorScheme.surface,
+                ) {
+                    listOf("Name", "Size", "Date", "Type").forEach { key ->
+                        DropdownMenuItem(
+                            text = { Text(key) },
+                            trailingIcon = {
+                                if (key == sortKey) Icon(Icons.Rounded.Check, null)
+                            },
+                            onClick = {
+                                sortKey = key
+                                sortMenuOpen = false
+                            },
+                        )
+                    }
+                }
+            }
+            IconButton(onClick = { sortAsc = !sortAsc }) {
+                Icon(
+                    if (sortAsc) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
+                    contentDescription = if (sortAsc) "Ascending" else "Descending",
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = { gridMode = !gridMode }) {
+                Icon(
+                    if (gridMode) Icons.Rounded.ViewList else Icons.Rounded.GridView,
+                    contentDescription = if (gridMode) "List view" else "Grid view",
+                )
+            }
+        }
+
+        Column(Modifier.padding(horizontal = 16.dp)) {
+            Breadcrumbs(path = state.path, onNavigate = onNavigate)
+            if (state.stale) {
                 Text(
                     "Last known data — may be out of date",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-        }
-
-        if (state.searching) {
-            item {
+            if (state.searching) {
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -575,74 +781,137 @@ private fun FilesTab(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                Spacer(Modifier.height(9.dp))
             }
         }
 
-        item { SummaryCard(state) }
-
-        if (state.uploads.isNotEmpty()) {
-            item {
-                UploadsCard(
-                    uploads = state.uploads,
-                    onClearFinished = onClearFinished,
-                )
-            }
-        }
-
-        if (state.downloads.isNotEmpty()) {
-            item {
-                DownloadsCard(
-                    downloads = state.downloads,
-                    onCancelDownload = onCancelDownload,
-                    onRetryDownload = onRetryDownload,
-                    onOpenDownloaded = onOpenDownloaded,
-                    onShareDownloaded = onShareDownloaded,
-                )
-            }
-        }
-
-        when {
-            state.loading && state.entries.isEmpty() -> item { LoadingBlock() }
-            state.entries.isEmpty() -> item {
-                EmptyState(
-                    searching = state.searching,
-                    canWrite = state.canWrite,
-                )
-            }
-            else -> items(state.entries, key = { it.path }) { entry ->
-                FileRow(
-                    entry = entry,
-                    canWrite = state.canWrite,
-                    menuOpen = menuFor == entry.path,
-                    onMenuClick = {
-                        menuFor = if (menuFor == entry.path) null else entry.path
-                    },
-                    onDismissMenu = { menuFor = null },
-                    onOpen = {
-                        menuFor = null
-                        if (entry.isDir) {
-                            onNavigate(entry.path)
-                        } else {
-                            onPreview(entry)
+        if (gridMode) {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 150.dp),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 112.dp),
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
+                item(span = { GridItemSpan(maxLineSpan) }) { SummaryCard(state) }
+                if (state.uploads.isNotEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        UploadsCard(uploads = state.uploads, onClearFinished = onClearFinished)
+                    }
+                }
+                if (state.downloads.isNotEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        DownloadsCard(
+                            downloads = state.downloads,
+                            onCancelDownload = onCancelDownload,
+                            onRetryDownload = onRetryDownload,
+                            onOpenDownloaded = onOpenDownloaded,
+                            onShareDownloaded = onShareDownloaded,
+                        )
+                    }
+                }
+                when {
+                    state.loading && state.entries.isEmpty() ->
+                        item(span = { GridItemSpan(maxLineSpan) }) { LoadingBlock() }
+                    state.entries.isEmpty() ->
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            EmptyState(searching = state.searching, canWrite = state.canWrite)
                         }
-                    },
-                    onOpenExternally = {
-                        menuFor = null
-                        onOpenExternally(entry)
-                    },
-                    onDownload = {
-                        menuFor = null
-                        onDownload(entry)
-                    },
-                    onRename = {
-                        menuFor = null
-                        onRename(entry)
-                    },
-                    onDelete = {
-                        menuFor = null
-                        onDelete(entry)
-                    },
-                )
+                    else -> gridItems(sortedEntries, key = { it.path }) { entry ->
+                        FileCard(
+                            entry = entry,
+                            canWrite = state.canWrite,
+                            menuOpen = menuFor == entry.path,
+                            selected = entry.path in selected,
+                            selectionMode = selectionMode,
+                            onMenuClick = {
+                                menuFor = if (menuFor == entry.path) null else entry.path
+                            },
+                            onDismissMenu = { menuFor = null },
+                            onOpen = { openEntry(entry) },
+                            onToggleSelect = { toggleSelected(entry) },
+                            onLongPress = { toggleSelected(entry) },
+                            onOpenExternally = {
+                                menuFor = null
+                                onOpenExternally(entry)
+                            },
+                            onDownload = {
+                                menuFor = null
+                                onDownload(entry)
+                            },
+                            onRename = {
+                                menuFor = null
+                                onRename(entry)
+                            },
+                            onDelete = {
+                                menuFor = null
+                                onDelete(entry)
+                            },
+                        )
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 112.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
+                item { SummaryCard(state) }
+                if (state.uploads.isNotEmpty()) {
+                    item {
+                        UploadsCard(uploads = state.uploads, onClearFinished = onClearFinished)
+                    }
+                }
+                if (state.downloads.isNotEmpty()) {
+                    item {
+                        DownloadsCard(
+                            downloads = state.downloads,
+                            onCancelDownload = onCancelDownload,
+                            onRetryDownload = onRetryDownload,
+                            onOpenDownloaded = onOpenDownloaded,
+                            onShareDownloaded = onShareDownloaded,
+                        )
+                    }
+                }
+                when {
+                    state.loading && state.entries.isEmpty() -> item { LoadingBlock() }
+                    state.entries.isEmpty() -> item {
+                        EmptyState(searching = state.searching, canWrite = state.canWrite)
+                    }
+                    else -> items(sortedEntries, key = { it.path }) { entry ->
+                        FileRow(
+                            entry = entry,
+                            canWrite = state.canWrite,
+                            menuOpen = menuFor == entry.path,
+                            selected = entry.path in selected,
+                            selectionMode = selectionMode,
+                            onMenuClick = {
+                                menuFor = if (menuFor == entry.path) null else entry.path
+                            },
+                            onDismissMenu = { menuFor = null },
+                            onOpen = { openEntry(entry) },
+                            onToggleSelect = { toggleSelected(entry) },
+                            onLongPress = { toggleSelected(entry) },
+                            onOpenExternally = {
+                                menuFor = null
+                                onOpenExternally(entry)
+                            },
+                            onDownload = {
+                                menuFor = null
+                                onDownload(entry)
+                            },
+                            onRename = {
+                                menuFor = null
+                                onRename(entry)
+                            },
+                            onDelete = {
+                                menuFor = null
+                                onDelete(entry)
+                            },
+                        )
+                    }
+                }
             }
         }
     }
@@ -661,7 +930,8 @@ private fun Breadcrumbs(path: String, onNavigate: (String) -> Unit) {
             Modifier
                 .clip(RoundedCornerShape(9.dp))
                 .clickable { onNavigate("/") }
-                .padding(horizontal = 7.dp, vertical = 5.dp),
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -688,21 +958,26 @@ private fun Breadcrumbs(path: String, onNavigate: (String) -> Unit) {
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                 modifier = Modifier.size(14.dp),
             )
-            Text(
-                segment,
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = if (index == segments.lastIndex) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (index == segments.lastIndex) {
-                    MaterialTheme.colorScheme.onSurface
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 1,
-                modifier = Modifier
+            Row(
+                Modifier
                     .clip(RoundedCornerShape(8.dp))
                     .clickable { onNavigate(target) }
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
-            )
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    segment,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = if (index == segments.lastIndex) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (index == segments.lastIndex) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
@@ -829,6 +1104,123 @@ private fun UploadsCard(uploads: List<UploadProgress>, onClearFinished: () -> Un
 }
 
 @Composable
+private fun DownloadRow(
+    item: DownloadItem,
+    onCancelDownload: (Long) -> Unit,
+    onRetryDownload: (Long) -> Unit,
+    onOpenDownloaded: (DownloadItem) -> Unit,
+    onShareDownloaded: (DownloadItem) -> Unit,
+) {
+    val statusText = when (item.status) {
+        DownloadStatus.QUEUED -> "Queued"
+        DownloadStatus.RUNNING -> item.progress?.let {
+            "Downloading ${(it * 100).toInt()}%"
+        } ?: "Downloading…"
+        DownloadStatus.DONE -> "Saved"
+        DownloadStatus.FAILED -> item.error?.let { "Failed: $it" } ?: "Failed"
+        DownloadStatus.CANCELLED -> "Cancelled"
+    }
+    val statusColor = when (item.status) {
+        DownloadStatus.FAILED -> Rose
+        DownloadStatus.DONE -> Mint
+        DownloadStatus.RUNNING -> Teal
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                item.name,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (item.size > 0) {
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    formatBytes(item.size),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(
+            statusText,
+            style = MaterialTheme.typography.labelSmall,
+            color = statusColor,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (item.status == DownloadStatus.RUNNING) {
+            Spacer(Modifier.height(6.dp))
+            val progress = item.progress
+            if (progress != null) {
+                LinearProgressIndicator(
+                    progress = { progress.coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(99.dp)),
+                    color = Teal,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(99.dp)),
+                    color = Teal,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                )
+            }
+        }
+        when (item.status) {
+            DownloadStatus.QUEUED, DownloadStatus.RUNNING -> Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = { onCancelDownload(item.id) }) {
+                    Text("Cancel", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            DownloadStatus.FAILED, DownloadStatus.CANCELLED -> Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = { onRetryDownload(item.id) }) {
+                    Text("Retry", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            DownloadStatus.DONE -> Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = { onOpenDownloaded(item) }) {
+                    Icon(
+                        Icons.Rounded.OpenInNew,
+                        null,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text("Open", style = MaterialTheme.typography.bodySmall)
+                }
+                TextButton(onClick = { onShareDownloaded(item) }) {
+                    Icon(
+                        Icons.Rounded.Share,
+                        null,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text("Share", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun DownloadsCard(
     downloads: List<DownloadItem>,
     onCancelDownload: (Long) -> Unit,
@@ -848,110 +1240,83 @@ private fun DownloadsCard(
         )
         // AppUiState.downloads is newest first, so the head is most recent.
         downloads.take(6).forEach { item ->
-            val statusText = when (item.status) {
-                DownloadStatus.QUEUED -> "Queued"
-                DownloadStatus.RUNNING -> item.progress?.let {
-                    "Downloading ${(it * 100).toInt()}%"
-                } ?: "Downloading…"
-                DownloadStatus.DONE -> "Saved"
-                DownloadStatus.FAILED -> item.error?.let { "Failed: $it" } ?: "Failed"
-                DownloadStatus.CANCELLED -> "Cancelled"
-            }
-            val statusColor = when (item.status) {
-                DownloadStatus.FAILED -> Rose
-                DownloadStatus.DONE -> Mint
-                DownloadStatus.RUNNING -> Teal
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
-            }
-            Column(Modifier.padding(top = 8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        item.name,
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (item.size > 0) {
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            formatBytes(item.size),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                Spacer(Modifier.height(2.dp))
+            Spacer(Modifier.height(8.dp))
+            DownloadRow(
+                item = item,
+                onCancelDownload = onCancelDownload,
+                onRetryDownload = onRetryDownload,
+                onOpenDownloaded = onOpenDownloaded,
+                onShareDownloaded = onShareDownloaded,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DownloadsTab(
+    state: AppUiState,
+    onCancelDownload: (Long) -> Unit,
+    onRetryDownload: (Long) -> Unit,
+    onOpenDownloaded: (DownloadItem) -> Unit,
+    onShareDownloaded: (DownloadItem) -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Downloads", style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    statusText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = statusColor,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                    "Saved to Download/AegisLan on this phone",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (item.status == DownloadStatus.RUNNING) {
-                    Spacer(Modifier.height(6.dp))
-                    val progress = item.progress
-                    if (progress != null) {
-                        LinearProgressIndicator(
-                            progress = { progress.coerceIn(0f, 1f) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(RoundedCornerShape(99.dp)),
-                            color = Teal,
-                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+            }
+        }
+
+        if (state.downloads.isEmpty()) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 60.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(
+                    Icons.Rounded.Download,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(34.dp),
+                )
+                Spacer(Modifier.height(12.dp))
+                Text("No downloads yet", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "No downloads yet — files you download are saved to Download/AegisLan",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(state.downloads, key = { it.id }) { item ->
+                    GlassCard(padding = 14.dp) {
+                        DownloadRow(
+                            item = item,
+                            onCancelDownload = onCancelDownload,
+                            onRetryDownload = onRetryDownload,
+                            onOpenDownloaded = onOpenDownloaded,
+                            onShareDownloaded = onShareDownloaded,
                         )
-                    } else {
-                        LinearProgressIndicator(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(RoundedCornerShape(99.dp)),
-                            color = Teal,
-                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                        )
-                    }
-                }
-                when (item.status) {
-                    DownloadStatus.QUEUED, DownloadStatus.RUNNING -> Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        TextButton(onClick = { onCancelDownload(item.id) }) {
-                            Text("Cancel", style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                    DownloadStatus.FAILED, DownloadStatus.CANCELLED -> Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        TextButton(onClick = { onRetryDownload(item.id) }) {
-                            Text("Retry", style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                    DownloadStatus.DONE -> Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        TextButton(onClick = { onOpenDownloaded(item) }) {
-                            Icon(
-                                Icons.Rounded.OpenInNew,
-                                null,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text("Open", style = MaterialTheme.typography.bodySmall)
-                        }
-                        TextButton(onClick = { onShareDownloaded(item) }) {
-                            Icon(
-                                Icons.Rounded.Share,
-                                null,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text("Share", style = MaterialTheme.typography.bodySmall)
-                        }
                     }
                 }
             }
@@ -960,11 +1325,10 @@ private fun DownloadsCard(
 }
 
 @Composable
-private fun FileRow(
+private fun EntryActionsMenu(
     entry: VaultEntry,
     canWrite: Boolean,
-    menuOpen: Boolean,
-    onMenuClick: () -> Unit,
+    expanded: Boolean,
     onDismissMenu: () -> Unit,
     onOpen: () -> Unit,
     onOpenExternally: () -> Unit,
@@ -972,11 +1336,76 @@ private fun FileRow(
     onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissMenu,
+        shape = RoundedCornerShape(16.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        DropdownMenuItem(
+            text = { Text(if (entry.isDir) "Open" else "Preview") },
+            leadingIcon = {
+                Icon(
+                    if (entry.isDir) Icons.Rounded.Folder else Icons.Rounded.Search,
+                    null,
+                )
+            },
+            onClick = onOpen,
+        )
+        if (!entry.isDir) {
+            DropdownMenuItem(
+                text = { Text("Open with app") },
+                leadingIcon = { Icon(Icons.Rounded.OpenInNew, null) },
+                onClick = onOpenExternally,
+            )
+            DropdownMenuItem(
+                text = { Text("Download") },
+                leadingIcon = { Icon(Icons.Rounded.Download, null) },
+                onClick = onDownload,
+            )
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        DropdownMenuItem(
+            text = { Text("Rename") },
+            leadingIcon = { Icon(Icons.Rounded.Edit, null) },
+            onClick = onRename,
+            enabled = canWrite,
+        )
+        DropdownMenuItem(
+            text = { Text("Delete", color = Rose) },
+            leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = Rose) },
+            onClick = onDelete,
+            enabled = canWrite,
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FileRow(
+    entry: VaultEntry,
+    canWrite: Boolean,
+    menuOpen: Boolean,
+    selected: Boolean,
+    selectionMode: Boolean,
+    onMenuClick: () -> Unit,
+    onDismissMenu: () -> Unit,
+    onOpen: () -> Unit,
+    onToggleSelect: () -> Unit,
+    onLongPress: () -> Unit,
+    onOpenExternally: () -> Unit,
+    onDownload: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+) {
     Surface(
-        onClick = onOpen,
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+        color = if (selected) {
+            MaterialTheme.colorScheme.surfaceVariant
+        } else {
+            MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
+        },
         border = BorderStroke(
             1.dp,
             MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f),
@@ -985,9 +1414,17 @@ private fun FileRow(
         Row(
             Modifier
                 .fillMaxWidth()
+                .combinedClickable(
+                    onClick = { if (selectionMode) onToggleSelect() else onOpen() },
+                    onLongClick = onLongPress,
+                )
                 .padding(start = 11.dp, end = 2.dp, top = 9.dp, bottom = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (selectionMode) {
+                Checkbox(checked = selected, onCheckedChange = { onToggleSelect() })
+                Spacer(Modifier.width(4.dp))
+            }
             FileGlyph(entry.kind, 40.dp)
             Spacer(Modifier.width(11.dp))
             Column(Modifier.weight(1f)) {
@@ -1026,49 +1463,112 @@ private fun FileRow(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                DropdownMenu(
+                EntryActionsMenu(
+                    entry = entry,
+                    canWrite = canWrite,
                     expanded = menuOpen,
-                    onDismissRequest = onDismissMenu,
-                    shape = RoundedCornerShape(16.dp),
-                    containerColor = MaterialTheme.colorScheme.surface,
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(if (entry.isDir) "Open" else "Preview") },
-                        leadingIcon = {
+                    onDismissMenu = onDismissMenu,
+                    onOpen = onOpen,
+                    onOpenExternally = onOpenExternally,
+                    onDownload = onDownload,
+                    onRename = onRename,
+                    onDelete = onDelete,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FileCard(
+    entry: VaultEntry,
+    canWrite: Boolean,
+    menuOpen: Boolean,
+    selected: Boolean,
+    selectionMode: Boolean,
+    onMenuClick: () -> Unit,
+    onDismissMenu: () -> Unit,
+    onOpen: () -> Unit,
+    onToggleSelect: () -> Unit,
+    onLongPress: () -> Unit,
+    onOpenExternally: () -> Unit,
+    onDownload: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = if (selected) {
+            MaterialTheme.colorScheme.surfaceVariant
+        } else {
+            MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
+        },
+        border = BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f),
+        ),
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onClick = { if (selectionMode) onToggleSelect() else onOpen() },
+                    onLongClick = onLongPress,
+                )
+                .padding(12.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+            ) {
+                FileGlyph(entry.kind, 48.dp)
+                Spacer(Modifier.weight(1f))
+                if (selectionMode) {
+                    Checkbox(checked = selected, onCheckedChange = { onToggleSelect() })
+                } else {
+                    Box {
+                        IconButton(onClick = onMenuClick) {
                             Icon(
-                                if (entry.isDir) Icons.Rounded.Folder else Icons.Rounded.Search,
-                                null,
+                                Icons.Rounded.MoreVert,
+                                contentDescription = "Actions for ${entry.name}",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                        },
-                        onClick = onOpen,
-                    )
-                    if (!entry.isDir) {
-                        DropdownMenuItem(
-                            text = { Text("Open with app") },
-                            leadingIcon = { Icon(Icons.Rounded.OpenInNew, null) },
-                            onClick = onOpenExternally,
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Download") },
-                            leadingIcon = { Icon(Icons.Rounded.Download, null) },
-                            onClick = onDownload,
+                        }
+                        EntryActionsMenu(
+                            entry = entry,
+                            canWrite = canWrite,
+                            expanded = menuOpen,
+                            onDismissMenu = onDismissMenu,
+                            onOpen = onOpen,
+                            onOpenExternally = onOpenExternally,
+                            onDownload = onDownload,
+                            onRename = onRename,
+                            onDelete = onDelete,
                         )
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    DropdownMenuItem(
-                        text = { Text("Rename") },
-                        leadingIcon = { Icon(Icons.Rounded.Edit, null) },
-                        onClick = onRename,
-                        enabled = canWrite,
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Delete", color = Rose) },
-                        leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = Rose) },
-                        onClick = onDelete,
-                        enabled = canWrite,
-                    )
                 }
             }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                entry.name,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                if (entry.isDir) {
+                    "Folder · ${formatRelative(entry.modifiedMs)}"
+                } else {
+                    "${formatBytes(entry.size)} · ${formatRelative(entry.modifiedMs)}"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -1292,6 +1792,8 @@ private fun LogRow(entry: LogEntry) {
 @Composable
 private fun SettingsTab(
     state: AppUiState,
+    themeMode: ThemeMode,
+    onThemeMode: (ThemeMode) -> Unit,
     onRefreshInfo: () -> Unit,
     onLogout: () -> Unit,
 ) {
@@ -1365,6 +1867,63 @@ private fun SettingsTab(
                 Spacer(Modifier.width(7.dp))
                 Text("Refresh server info")
             }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        GlassCard(padding = 16.dp) {
+            Text("Appearance", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "Theme",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ThemeMode.values().forEach { mode ->
+                    val isSelected = mode == themeMode
+                    Surface(
+                        onClick = { onThemeMode(mode) },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSelected) {
+                            Teal.copy(alpha = 0.15f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSelected) Teal else MaterialTheme.colorScheme.outlineVariant,
+                        ),
+                    ) {
+                        Text(
+                            mode.name.lowercase().replaceFirstChar { it.uppercase() },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isSelected) Teal else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 10.dp),
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        GlassCard(padding = 16.dp) {
+            Text("Downloads", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(12.dp))
+            KeyValueRow("Folder", "Download/AegisLan")
+            Spacer(Modifier.height(9.dp))
+            KeyValueRow(
+                "Completed",
+                state.downloads.count { it.status == DownloadStatus.DONE }.toString(),
+            )
         }
 
         Spacer(Modifier.height(14.dp))

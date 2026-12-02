@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,9 +46,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContent {
-            AegisLanTheme {
-                AegisApp()
-            }
+            AegisApp()
         }
     }
 }
@@ -58,24 +57,40 @@ private fun AegisApp(viewModel: AegisViewModel = viewModel()) {
     var scanning by rememberSaveable { mutableStateOf(false) }
     var scanned by remember { mutableStateOf<ScanResult?>(null) }
 
-    if (scanning) {
-        ScannerScreen(
-            onResult = { result ->
-                scanning = false
-                scanned = result
-            },
-            onClose = { scanning = false },
-        )
-        return
-    }
-
-    when (state.phase) {
-        Phase.Connected -> VaultScreen(state = state, viewModel = viewModel)
-        Phase.Restoring -> {
-            if (state.serverUrl.isBlank()) {
-                SplashScreen()
-            } else {
-                ConnectScreen(
+    // Theme override plumbing (W7): the user's ThemeMode wins over the
+    // system setting; SYSTEM defers to isSystemInDarkTheme().
+    AegisLanTheme(
+        darkTheme = when (state.themeMode) {
+            ThemeMode.SYSTEM -> isSystemInDarkTheme()
+            ThemeMode.LIGHT -> false
+            ThemeMode.DARK -> true
+        },
+    ) {
+        if (scanning) {
+            ScannerScreen(
+                onResult = { result ->
+                    scanning = false
+                    scanned = result
+                },
+                onClose = { scanning = false },
+            )
+        } else {
+            when (state.phase) {
+                Phase.Connected -> VaultScreen(state = state, viewModel = viewModel)
+                Phase.Restoring -> {
+                    if (state.serverUrl.isBlank()) {
+                        SplashScreen()
+                    } else {
+                        ConnectScreen(
+                            state = state,
+                            viewModel = viewModel,
+                            onScan = { scanning = true },
+                            scanned = scanned,
+                            onScannedConsumed = { scanned = null },
+                        )
+                    }
+                }
+                Phase.Disconnected -> ConnectScreen(
                     state = state,
                     viewModel = viewModel,
                     onScan = { scanning = true },
@@ -84,13 +99,6 @@ private fun AegisApp(viewModel: AegisViewModel = viewModel()) {
                 )
             }
         }
-        Phase.Disconnected -> ConnectScreen(
-            state = state,
-            viewModel = viewModel,
-            onScan = { scanning = true },
-            scanned = scanned,
-            onScannedConsumed = { scanned = null },
-        )
     }
 }
 

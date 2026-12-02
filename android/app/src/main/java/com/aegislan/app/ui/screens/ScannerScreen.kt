@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -126,16 +127,25 @@ fun ScannerScreen(onResult: (ScanResult) -> Unit, onClose: () -> Unit) {
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .displayCutoutPadding()
                 .padding(horizontal = 18.dp),
         ) {
             Spacer(Modifier.height(10.dp))
+            // 48dp touch target; the visible circle stays 42dp on an inner Box.
             Box(
-                Modifier
-                    .size(42.dp)
-                    .background(Color.Black.copy(alpha = 0.42f), CircleShape)
-                    .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape),
+                Modifier.size(48.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                IconButton(onClick = onClose) {
+                Box(
+                    Modifier
+                        .size(42.dp)
+                        .background(Color.Black.copy(alpha = 0.42f), CircleShape)
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape),
+                )
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.size(48.dp),
+                ) {
                     Icon(Icons.Rounded.Close, contentDescription = "Close scanner", tint = Color.White)
                 }
             }

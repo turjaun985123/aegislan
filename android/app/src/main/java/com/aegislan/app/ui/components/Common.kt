@@ -1,9 +1,9 @@
 package com.aegislan.app.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -32,13 +32,13 @@ import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -51,8 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aegislan.app.ui.theme.Amber
 import com.aegislan.app.ui.theme.Cyan
-import com.aegislan.app.ui.theme.Ink
-import com.aegislan.app.ui.theme.Ink2
+import com.aegislan.app.ui.theme.IconNeutral
 import com.aegislan.app.ui.theme.Mint
 import com.aegislan.app.ui.theme.Rose
 import com.aegislan.app.ui.theme.Teal
@@ -62,86 +61,51 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Layered radial gradients over the ink base. Drawn on a Canvas rather than
- * using blur so it stays smooth on API 26 without RenderEffect.
+ * Plain full-screen container on the theme background. Name/signature kept
+ * for existing screens; the former gradient/orb backdrop is gone (§5: no
+ * gradients, glass, glows — every surface fully opaque).
  */
 @Composable
 fun AuroraBackdrop(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val dark = isSystemInDarkTheme()
-    val base = if (dark) Ink else Color(0xFFF2F5FB)
     Box(
         modifier
             .fillMaxSize()
-            .background(base),
-    ) {
-        Canvas(Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            drawRect(
-                Brush.verticalGradient(
-                    listOf(
-                        if (dark) Ink2 else Color(0xFFF7FAFF),
-                        base,
-                        if (dark) Color(0xFF070B14) else Color(0xFFE9EFF9),
-                    ),
-                ),
-            )
-            fun orb(cx: Float, cy: Float, radius: Float, color: Color) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(color.copy(alpha = color.alpha), Color.Transparent),
-                        center = Offset(cx, cy),
-                        radius = radius,
-                    ),
-                    radius = radius,
-                    center = Offset(cx, cy),
-                )
-            }
-            orb(w * 0.08f, h * 0.02f, w * 0.72f, Teal.copy(alpha = if (dark) 0.18f else 0.14f))
-            orb(w * 0.98f, h * 0.22f, w * 0.66f, Cyan.copy(alpha = if (dark) 0.13f else 0.10f))
-            orb(w * 0.55f, h * 0.92f, w * 0.78f, Violet.copy(alpha = if (dark) 0.12f else 0.08f))
-            if (dark) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        listOf(Color.White.copy(alpha = 0.03f), Color.Transparent),
-                        center = Offset(w * 0.7f, h * 0.6f),
-                        radius = w * 0.5f,
-                    ),
-                    radius = w * 0.5f,
-                    center = Offset(w * 0.7f, h * 0.6f),
-                )
-            }
-        }
-        content()
-    }
+            .background(MaterialTheme.colorScheme.background),
+        content = content,
+    )
 }
 
+/**
+ * Flat card: opaque theme surface, 1dp outlineVariant border, 12dp radius
+ * (token r-lg). Name/signature kept for existing screens; no alpha fills,
+ * no dark-mode reads — colors come from MaterialTheme only.
+ */
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
     padding: Dp = 18.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val dark = isSystemInDarkTheme()
-    Column(
-        modifier
-            .clip(RoundedCornerShape(24.dp))
-            .background(if (dark) Color(0xD90C1424) else Color(0xF2FFFFFF))
-            .border(
-                1.dp,
-                if (dark) Color(0x1FFFFFFF) else Color(0xFFDCE3EE),
-                RoundedCornerShape(24.dp),
-            )
-            .padding(padding),
-        content = content,
-    )
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            Modifier.padding(padding),
+            content = content,
+        )
+    }
 }
 
 @Composable
 fun BrandMark(size: Dp = 40.dp, modifier: Modifier = Modifier) {
+    // Flattened logo (§5): solid single-color shield in the theme accent.
+    val accent = MaterialTheme.colorScheme.primary
     Canvas(modifier.size(size)) {
         val s = this.size.minDimension
         val shield = Path().apply {
@@ -155,11 +119,7 @@ fun BrandMark(size: Dp = 40.dp, modifier: Modifier = Modifier) {
         }
         drawPath(
             path = shield,
-            brush = Brush.linearGradient(
-                listOf(Teal, Cyan, Violet),
-                start = Offset(0f, 0f),
-                end = Offset(s, s),
-            ),
+            color = accent,
             style = Stroke(
                 width = s * 0.055f,
                 cap = StrokeCap.Round,
@@ -167,13 +127,13 @@ fun BrandMark(size: Dp = 40.dp, modifier: Modifier = Modifier) {
             ),
         )
         drawLine(
-            color = Cyan,
+            color = accent,
             start = Offset(s * 0.50f, s * 0.36f),
             end = Offset(s * 0.50f, s * 0.50f),
             strokeWidth = s * 0.055f,
             cap = StrokeCap.Round,
         )
-        drawCircle(color = Cyan, radius = s * 0.058f, center = Offset(s * 0.50f, s * 0.58f))
+        drawCircle(color = accent, radius = s * 0.058f, center = Offset(s * 0.50f, s * 0.58f))
     }
 }
 
@@ -239,7 +199,7 @@ fun fileIcon(kind: String): Pair<ImageVector, Color> = when (kind) {
     "apk" -> Icons.Rounded.Android to Mint
     "code" -> Icons.Rounded.Code to Cyan
     "text" -> Icons.Rounded.Description to Teal
-    else -> Icons.Rounded.InsertDriveFile to Color(0xFF8FA3BF)
+    else -> Icons.Rounded.InsertDriveFile to IconNeutral
 }
 
 @Composable

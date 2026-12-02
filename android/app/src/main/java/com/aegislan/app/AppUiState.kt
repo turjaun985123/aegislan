@@ -8,6 +8,9 @@ import com.aegislan.app.data.VaultEntry
 
 enum class Phase { Restoring, Disconnected, Connected }
 
+/** User-selected theme override; SYSTEM follows the device setting. */
+enum class ThemeMode { SYSTEM, LIGHT, DARK }
+
 data class UploadProgress(
     val id: String,
     val name: String,
@@ -68,6 +71,8 @@ data class AppUiState(
     /** One-shot request for the Connect screen to focus the PIN field (pairing fallback). */
     val focusPin: Boolean = false,
     val preview: PreviewState? = null,
+    /** Theme override (W7); persisted by the ViewModel in plain UI prefs. */
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
 ) {
     val canWrite: Boolean get() = info?.canWrite == true
     val connected: Boolean get() = phase == Phase.Connected

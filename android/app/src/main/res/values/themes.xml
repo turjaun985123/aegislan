@@ -1,9 +1,14 @@
 <resources>
+    <!-- Launch background is @color/launch_bg, which has a values-night
+         variant, so the launch screen matches the system theme on every
+         API level. (Platform DayNight parents exist only on API 29+ while
+         minSdk is 26, so the parent stays the proven Material theme —
+         integration-lead decision at W7.) Status/navigation bar icon
+         contrast is handled by edge-to-edge in MainActivity. -->
     <style name="Theme.AegisLAN" parent="android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#060910</item>
+        <item name="android:windowBackground">@color/launch_bg</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
-        <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowActionModeOverlay">true</item>
     </style>
 </resources>

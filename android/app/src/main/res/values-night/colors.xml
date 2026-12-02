@@ -1,0 +1,4 @@
+<resources>
+    <!-- Aegis Workstation token: dark background (§5 #10151C). -->
+    <color name="launch_bg">#10151C</color>
+</resources>
