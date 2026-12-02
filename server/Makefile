@@ -1,0 +1,85 @@
+# AegisLAN — single-binary LAN vault
+# Plain Makefile by design: no build-system dependency beyond a C++23 compiler.
+
+CXX      ?= g++
+PYTHON   ?= python3
+BUILD    := build
+BIN      := $(BUILD)/aegislan
+SRC_DIR  := src
+WEB_DIR  := web
+TEST_BIN := $(BUILD)/aegislan_tests
+WEB_HDR  := $(BUILD)/web_assets.hpp
+EMBED    := ../tools/embed_web.py
+
+SRCS := $(wildcard $(SRC_DIR)/*.cpp)
+OBJS := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD)/%.o,$(SRCS))
+DEPS := $(OBJS:.o=.d)
+
+CPPFLAGS += -I$(SRC_DIR) -I$(BUILD) -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE
+CXXFLAGS ?= -std=c++23 -O2 -g
+CXXFLAGS += -pipe -Wall -Wextra -Wpedantic -Wshadow -Wformat=2 \
+            -fstack-protector-strong -fstack-clash-protection -fcf-protection=full \
+            -fno-omit-frame-pointer -D_GLIBCXX_ASSERTIONS
+LDFLAGS  += -pthread
+HARDEN_LDFLAGS := -Wl,-z,relro,-z,now,-z,noexecstack -Wl,--as-needed -pie
+
+.PHONY: all release debug sanitize test integration clean run help
+
+all: $(BIN)
+
+release: CXXFLAGS := -std=c++23 -O3 -DNDEBUG -pipe -Wall -Wextra -Wpedantic \
+                     -fstack-protector-strong -fstack-clash-protection -fcf-protection=full \
+                     -fno-omit-frame-pointer -flto -D_FORTIFY_SOURCE=3
+release: LDFLAGS += $(HARDEN_LDFLAGS) -flto
+release: clean $(BIN)
+
+debug: CXXFLAGS := -std=c++23 -O0 -g3 -pipe -Wall -Wextra -Wpedantic -Wshadow \
+                   -fstack-protector-strong -D_GLIBCXX_ASSERTIONS
+debug: clean $(BIN)
+
+sanitize: CXXFLAGS := -std=c++23 -O1 -g -pipe -Wall -Wextra -Wpedantic \
+                      -fsanitize=address,undefined -fno-omit-frame-pointer
+sanitize: LDFLAGS += -fsanitize=address,undefined
+sanitize: clean $(BIN)
+
+$(BIN): $(OBJS)
+	$(CXX) $(OBJS) -o $@ $(LDFLAGS) $(HARDEN_LDFLAGS)
+	@printf '  built  %s\n' "$@"
+
+$(BUILD)/%.o: $(SRC_DIR)/%.cpp $(WEB_HDR)
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c $< -o $@
+
+$(WEB_HDR): $(EMBED) $(wildcard $(WEB_DIR)/*)
+	@mkdir -p $(BUILD)
+	$(PYTHON) $(EMBED) --web $(WEB_DIR) --out $@
+
+$(TEST_BIN): tests/test_core.cpp $(WEB_HDR)
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) tests/test_core.cpp $(SRC_DIR)/safe_vfs.cpp \
+		$(SRC_DIR)/http_parser.cpp $(SRC_DIR)/net_utils.cpp $(SRC_DIR)/logger.cpp \
+		-o $@ $(LDFLAGS)
+
+test: $(TEST_BIN)
+	@$(TEST_BIN)
+
+integration: $(BIN)
+	@AEGISLAN_BIN="$(abspath $(BIN))" bash tests/integration.sh
+
+run: $(BIN)
+	@./$(BIN)
+
+clean:
+	rm -rf $(BUILD)
+
+help:
+	@printf 'AegisLAN build targets\n'
+	@printf '  make            optimised build with hardening flags\n'
+	@printf '  make release    LTO + FORTIFY_SOURCE=3 hardened release build\n'
+	@printf '  make debug      unoptimised build with debug symbols\n'
+	@printf '  make sanitize   AddressSanitizer + UBSan build\n'
+	@printf '  make test       compile and run the unit tests\n' \
+		'  make integration  run the end-to-end HTTP probe\n'
+	@printf '  make clean      remove build artifacts\n'
+
+-include $(DEPS)

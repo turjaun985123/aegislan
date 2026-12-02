@@ -1,0 +1,49 @@
+# Build output
+server/build/
+server/build-cmake/
+dist/
+*.o
+*.d
+*.a
+*.so
+*.exe
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/captures/
+android/.kotlin/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Signing material — never commit keys
+*.jks
+*.keystore
+*.p12
+*.pfx
+.signing/
+keystore.properties
+
+# IDE / editor
+.idea/
+.vscode/
+*.iml
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Local runtime data
+*.log
+aegislan.pid

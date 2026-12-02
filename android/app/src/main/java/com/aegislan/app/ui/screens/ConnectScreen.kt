@@ -1,0 +1,468 @@
+package com.aegislan.app.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.aegislan.app.AegisViewModel
+import com.aegislan.app.AppUiState
+import com.aegislan.app.Phase
+import com.aegislan.app.data.DiscoveredServer
+import com.aegislan.app.ui.components.AuroraBackdrop
+import com.aegislan.app.ui.components.BrandMark
+import com.aegislan.app.ui.components.GlassCard
+import com.aegislan.app.ui.components.ModePill
+import com.aegislan.app.ui.components.modeLabel
+import com.aegislan.app.ui.components.modeTone
+import com.aegislan.app.ui.theme.Cyan
+import com.aegislan.app.ui.theme.Mint
+import com.aegislan.app.ui.theme.Rose
+import com.aegislan.app.ui.theme.Teal
+import com.aegislan.app.ui.theme.Violet
+
+@Composable
+fun ConnectScreen(
+    state: AppUiState,
+    viewModel: AegisViewModel,
+    onScan: () -> Unit,
+    scannedUrl: String?,
+    onScannedConsumed: () -> Unit,
+) {
+    var serverUrl by rememberSaveable { mutableStateOf(state.serverUrl) }
+    var pin by rememberSaveable { mutableStateOf("") }
+    var pinVisible by rememberSaveable { mutableStateOf(false) }
+    val busy = state.phase == Phase.Restoring
+
+    LaunchedEffect(scannedUrl) {
+        if (!scannedUrl.isNullOrBlank()) {
+            serverUrl = scannedUrl
+            onScannedConsumed()
+        }
+    }
+
+    AuroraBackdrop {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 20.dp),
+        ) {
+            Spacer(Modifier.height(16.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                BrandMark(38.dp)
+                Spacer(Modifier.width(11.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "AegisLAN",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        "Private LAN vault",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                ModePill("HTTP · LAN", Teal)
+            }
+
+            Spacer(Modifier.height(38.dp))
+            Text(
+                "Your files.\nYour network.",
+                style = MaterialTheme.typography.displaySmall,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Pair with the AegisLAN server running on this Wi-Fi. Every byte stays inside your local network.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth(0.94f),
+            )
+
+            Spacer(Modifier.height(26.dp))
+            GlassCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(30.dp)
+                            .background(Teal.copy(alpha = 0.12f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Lock, null, tint = Teal, modifier = Modifier.size(16.dp))
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Connect to a vault", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Enter the address printed by the server",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(18.dp))
+                OutlinedTextField(
+                    value = serverUrl,
+                    onValueChange = { serverUrl = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Server address") },
+                    placeholder = { Text("192.168.1.20:8080") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(15.dp),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Next,
+                    ),
+                    colors = fieldColors(),
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = pin,
+                    onValueChange = { value -> pin = value.filter { it.isDigit() }.take(12) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Pairing PIN") },
+                    placeholder = { Text("6 digits shown in the terminal") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(15.dp),
+                    visualTransformation = if (pinVisible) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = { pinVisible = !pinVisible }) {
+                            Icon(
+                                if (pinVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (pinVisible) "Hide PIN" else "Show PIN",
+                            )
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.NumberPassword,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            if (serverUrl.isNotBlank() && pin.isNotBlank() && !busy) {
+                                viewModel.connect(serverUrl, pin)
+                            }
+                        },
+                    ),
+                    colors = fieldColors(),
+                )
+
+                state.error?.let { message ->
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(Rose.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
+                            .border(1.dp, Rose.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(6.dp)
+                                .background(Rose, CircleShape),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+                Button(
+                    onClick = { viewModel.connect(serverUrl, pin) },
+                    enabled = serverUrl.isNotBlank() && pin.isNotBlank() && !busy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
+                    shape = RoundedCornerShape(15.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Teal,
+                        contentColor = Color(0xFF03110F),
+                    ),
+                ) {
+                    if (busy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = Color(0xFF03110F),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text("Pairing…", fontWeight = FontWeight.SemiBold)
+                    } else {
+                        Text("Pair & unlock", fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.width(8.dp))
+                        Icon(Icons.Rounded.ArrowForward, null, modifier = Modifier.size(18.dp))
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = onScan,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outline,
+                        ),
+                    ) {
+                        Icon(Icons.Rounded.QrCodeScanner, null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(7.dp))
+                        Text("Scan QR", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = viewModel::discover,
+                        enabled = !state.discovering,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outline,
+                        ),
+                    ) {
+                        Icon(Icons.Rounded.Wifi, null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(7.dp))
+                        Text("Discover", maxLines = 1)
+                    }
+                }
+
+                TextButton(
+                    onClick = { viewModel.connectOpen(serverUrl) },
+                    enabled = serverUrl.isNotBlank() && !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        "Open without a PIN (open vaults)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (state.discovering) {
+                Spacer(Modifier.height(18.dp))
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp),
+                    color = Teal,
+                    trackColor = Teal.copy(alpha = 0.12f),
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Broadcasting on your LAN…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            if (state.discovered.isNotEmpty()) {
+                Spacer(Modifier.height(20.dp))
+                Text(
+                    "FOUND ON THIS NETWORK",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                state.discovered.forEach { server ->
+                    DiscoveredCard(
+                        server = server,
+                        onClick = {
+                            serverUrl = server.url
+                            if (!server.requiresPin) viewModel.connectOpen(server.url)
+                        },
+                    )
+                    Spacer(Modifier.height(9.dp))
+                }
+            }
+
+            Spacer(Modifier.height(30.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+                        RoundedCornerShape(18.dp),
+                    )
+                    .border(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant,
+                        RoundedCornerShape(18.dp),
+                    )
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FooterBadge(Icons.Rounded.Lock, "PIN pairing", Teal)
+                Spacer(Modifier.width(10.dp))
+                FooterBadge(Icons.Rounded.Wifi, "LAN only", Cyan)
+                Spacer(Modifier.width(10.dp))
+                FooterBadge(Icons.Rounded.CloudOff, "No cloud", Violet)
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                "AegisLAN speaks HTTP on your local network. Pair only on Wi-Fi you trust.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(26.dp))
+        }
+    }
+}
+
+@Composable
+private fun DiscoveredCard(server: DiscoveredServer, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant,
+        ),
+    ) {
+        Row(
+            Modifier.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .size(38.dp)
+                    .background(Teal.copy(alpha = 0.12f), RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Wifi, null, tint = Teal, modifier = Modifier.size(19.dp))
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    server.hostname,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    server.url,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "${server.root} · ${modeLabel(server.mode)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = modeTone(server.mode),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            ModePill(
+                if (server.requiresPin) "PIN" else "Open",
+                if (server.requiresPin) Mint else Teal,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FooterBadge(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, tint = tint, modifier = Modifier.size(14.dp))
+        Spacer(Modifier.width(5.dp))
+        Text(
+            label,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun fieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = Teal,
+    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+    focusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
+    unfocusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.30f),
+    cursorColor = Teal,
+    focusedLabelColor = Teal,
+)

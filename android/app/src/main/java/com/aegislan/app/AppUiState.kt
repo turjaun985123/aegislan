@@ -1,0 +1,45 @@
+package com.aegislan.app
+
+import com.aegislan.app.data.DiscoveredServer
+import com.aegislan.app.data.LogEntry
+import com.aegislan.app.data.ServerInfo
+import com.aegislan.app.data.VaultEntry
+
+enum class Phase { Restoring, Disconnected, Connected }
+
+data class UploadProgress(
+    val id: String,
+    val name: String,
+    val progress: Float,
+    val done: Boolean = false,
+    val error: String? = null,
+)
+
+data class PreviewState(
+    val entry: VaultEntry,
+    val text: String? = null,
+    val loading: Boolean = false,
+)
+
+data class AppUiState(
+    val phase: Phase = Phase.Restoring,
+    val serverUrl: String = "",
+    val token: String? = null,
+    val info: ServerInfo? = null,
+    val path: String = "/",
+    val entries: List<VaultEntry> = emptyList(),
+    val loading: Boolean = false,
+    val error: String? = null,
+    val notice: String? = null,
+    val searchQuery: String = "",
+    val searching: Boolean = false,
+    val logs: List<LogEntry> = emptyList(),
+    val logsLoading: Boolean = false,
+    val uploads: List<UploadProgress> = emptyList(),
+    val discovered: List<DiscoveredServer> = emptyList(),
+    val discovering: Boolean = false,
+    val preview: PreviewState? = null,
+) {
+    val canWrite: Boolean get() = info?.canWrite == true
+    val connected: Boolean get() = phase == Phase.Connected
+}

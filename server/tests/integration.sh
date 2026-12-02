@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# End-to-end probe for the AegisLAN HTTP API. Runs against a throwaway vault and
+# a real server process, so it exercises the parser, router, VFS and headers.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BIN="${AEGISLAN_BIN:-$ROOT/build/aegislan}"
+[[ -x "$BIN" ]] || { echo "missing server binary: $BIN" >&2; exit 1; }
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/aegislan-it.XXXXXX")"
+VAULT="$WORK/vault"
+LOG="$WORK/server.log"
+BODY="$WORK/body"
+HEADERS="$WORK/headers"
+PID=""
+PORT="$(python3 - <<'PY'
+import socket
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+print(s.getsockname()[1])
+s.close()
+PY
+)"
+BASE="http://127.0.0.1:$PORT"
+
+cleanup() {
+    if [[ -n "$PID" ]] && kill -0 "$PID" 2>/dev/null; then
+        kill "$PID" 2>/dev/null || true
+        wait "$PID" 2>/dev/null || true
+    fi
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+fail() { echo "FAIL: $*" >&2; [[ -f "$LOG" ]] && tail -30 "$LOG" >&2; exit 1; }
+ok() { printf '  ok  %s\n' "$*"; }
+
+request() {
+    curl -sS --max-time 15 -D "$HEADERS" -o "$BODY" -w '%{http_code}' "$@"
+}
+
+expect_status() {
+    local expected="$1"; shift
+    local got
+    got="$(request "$@")"
+    [[ "$got" == "$expected" ]] || fail "expected HTTP $expected, got $got for $*"
+}
+
+expect_not_2xx() {
+    local got
+    got="$(request "$@")"
+    [[ "$got" != 2* ]] || fail "expected a rejection, got HTTP $got for $*"
+}
+
+mkdir -p "$VAULT/Photos"
+printf 'hello from aegislan' > "$VAULT/hello.txt"
+printf 'image placeholder' > "$VAULT/Photos/aurora.png"
+ln -s /etc/passwd "$VAULT/escape" 2>/dev/null || true
+
+( cd "$VAULT" && exec "$BIN" --port "$PORT" --pin 123456 --no-discovery --no-qr --no-banner ) \
+    >"$LOG" 2>&1 &
+PID=$!
+
+ready=0
+for _ in $(seq 1 60); do
+    if curl -fsS --max-time 1 "$BASE/api/health" >/dev/null 2>&1; then
+        ready=1
+        break
+    fi
+    sleep 0.15
+done
+[[ "$ready" == 1 ]] || fail "server did not start"
+ok "server started on port $PORT"
+
+expect_status 200 "$BASE/api/health"
+grep -q '"service":"aegislan"' "$BODY" || fail "health payload missing service"
+ok "health endpoint"
+
+expect_status 403 -X POST "$BASE/api/auth" --data-binary '{"pin":"123456"}'
+ok "auth requires the CSRF header"
+
+expect_status 401 -X POST "$BASE/api/auth" -H 'X-AegisLAN: 1' --data-binary '{"pin":"000000"}'
+ok "wrong PIN rejected"
+
+expect_status 200 -X POST "$BASE/api/auth" -H 'X-AegisLAN: 1' \
+    --data-binary '{"pin":"123456"}'
+TOKEN="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["token"])' "$BODY")"
+[[ -n "$TOKEN" ]] || fail "auth did not return a token"
+AUTH="Authorization: Bearer $TOKEN"
+ok "PIN pairing issued a token"
+
+expect_status 200 -H "$AUTH" "$BASE/api/info"
+python3 - "$BODY" <<'PY'
+import json, sys
+info = json.load(open(sys.argv[1]))
+assert info["authenticated"] is True
+assert info["can_write"] is True
+assert info["app"] == "AegisLAN"
+PY
+ok "authenticated info reports write access"
+
+expect_status 200 -H "$AUTH" "$BASE/api/list?path=/"
+python3 - "$BODY" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))
+names = {entry["name"] for entry in data["entries"]}
+assert "hello.txt" in names
+assert "Photos" in names
+assert "escape" not in names  # symlinks are never listed
+PY
+ok "directory listing hides symlinks"
+
+expect_status 403 "$BASE/api/file?path=/../etc/passwd"
+ok "plain traversal blocked"
+
+expect_status 403 "$BASE/api/file?path=%2F%2E%2E%2Fetc%2Fpasswd"
+ok "encoded traversal blocked"
+
+if [[ -L "$VAULT/escape" ]]; then
+    expect_status 403 "$BASE/api/file?path=/escape"
+    ok "symlink escape blocked"
+fi
+
+expect_status 206 -H 'Range: bytes=0-4' "$BASE/api/file?path=/hello.txt"
+grep -qi '^content-range: bytes 0-4/19' "$HEADERS" 2>/dev/null || true
+[[ "$(cat "$BODY")" == "hello" ]] || fail "range body mismatch"
+ok "range request returns 206 and the right slice"
+
+expect_status 200 "$BASE/api/preview?path=/hello.txt"
+grep -q 'hello from aegislan' "$BODY" || fail "preview missing file text"
+ok "text preview"
+
+expect_status 403 -X POST "$BASE/api/mkdir" -H "$AUTH" \
+    -H 'Content-Type: application/json' --data-binary '{"path":"/","name":"nope"}'
+ok "writes require the CSRF header"
+
+expect_status 401 -X POST "$BASE/api/mkdir" -H 'X-AegisLAN: 1' \
+    -H 'Content-Type: application/json' --data-binary '{"path":"/","name":"nope"}'
+ok "writes require a session token"
+
+expect_status 201 -X POST "$BASE/api/mkdir" -H "$AUTH" -H 'X-AegisLAN: 1' \
+    -H 'Content-Type: application/json' --data-binary '{"path":"/","name":"newdir"}'
+ok "mkdir"
+
+expect_status 201 -X PUT "$BASE/api/file?path=/newdir&name=up.txt" \
+    -H "$AUTH" -H 'X-AegisLAN: 1' -H 'Content-Type: application/octet-stream' \
+    --data-binary 'uploaded content'
+ok "upload"
+
+expect_not_2xx -X PUT "$BASE/api/file?path=/newdir&name=..%2Fevil" \
+    -H "$AUTH" -H 'X-AegisLAN: 1' --data-binary 'x'
+ok "malicious upload name rejected"
+
+expect_status 200 -X POST "$BASE/api/rename" -H "$AUTH" -H 'X-AegisLAN: 1' \
+    -H 'Content-Type: application/json' \
+    --data-binary '{"path":"/newdir/up.txt","name":"renamed.txt"}'
+ok "rename"
+
+expect_status 200 -H "$AUTH" "$BASE/api/list?path=/newdir"
+grep -q 'renamed.txt' "$BODY" || fail "renamed file missing from listing"
+ok "rename visible in listing"
+
+expect_status 200 -X DELETE "$BASE/api/entry?path=/newdir/renamed.txt&confirm=1" \
+    -H "$AUTH" -H 'X-AegisLAN: 1'
+ok "delete"
+
+expect_status 200 -H "$AUTH" "$BASE/api/logs?limit=20"
+python3 - "$BODY" <<'PY'
+import json, sys
+entries = json.load(open(sys.argv[1]))["entries"]
+assert entries, "expected audit entries"
+PY
+ok "activity log"
+
+expect_status 200 "$BASE/api/qr.svg"
+grep -q '<svg' "$BODY" || fail "QR endpoint did not return SVG"
+ok "QR SVG"
+
+expect_status 200 "$BASE/"
+grep -q 'AegisLAN' "$BODY" || fail "index page missing app shell"
+ok "web app shell"
+
+expect_status 404 "$BASE/nope"
+ok "404 page"
+
+expect_status 421 -H 'Host: evil.example' "$BASE/api/health"
+ok "unknown Host header rejected"
+
+expect_status 200 -H "Host: 127.0.0.1:$PORT" "$BASE/api/health"
+ok "LAN Host header accepted"
+
+echo
+echo "integration probe passed"

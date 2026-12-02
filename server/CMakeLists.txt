@@ -1,0 +1,52 @@
+cmake_minimum_required(VERSION 3.20)
+project(aegislan LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+find_package(Threads REQUIRED)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+
+set(WEB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/web)
+set(WEB_HEADER ${CMAKE_CURRENT_BINARY_DIR}/web_assets.hpp)
+file(GLOB WEB_ASSETS CONFIGURE_DEPENDS ${WEB_DIR}/*)
+
+add_custom_command(
+    OUTPUT ${WEB_HEADER}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../tools/embed_web.py
+            --web ${WEB_DIR} --out ${WEB_HEADER}
+    DEPENDS ${WEB_ASSETS} ${CMAKE_CURRENT_SOURCE_DIR}/../tools/embed_web.py
+    COMMENT "Embedding AegisLAN web assets"
+    VERBATIM)
+
+add_custom_target(aegislan_web_assets DEPENDS ${WEB_HEADER})
+
+add_executable(aegislan
+    ${WEB_HEADER}
+    src/auth.cpp
+    src/discovery.cpp
+    src/http_parser.cpp
+    src/http_server.cpp
+    src/logger.cpp
+    src/main.cpp
+    src/net_utils.cpp
+    src/qr.cpp
+    src/router.cpp
+    src/safe_vfs.cpp)
+
+target_include_directories(aegislan PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_BINARY_DIR})
+target_compile_options(aegislan PRIVATE
+    -Wall -Wextra -Wpedantic -Wshadow -Wformat=2
+    -fstack-protector-strong -fstack-clash-protection -fcf-protection=full
+    -fno-omit-frame-pointer -D_GLIBCXX_ASSERTIONS)
+target_link_options(aegislan PRIVATE -Wl,-z,relro,-z,now,-z,noexecstack -Wl,--as-needed)
+target_link_libraries(aegislan PRIVATE Threads::Threads)
+add_dependencies(aegislan aegislan_web_assets)
+
+install(TARGETS aegislan RUNTIME DESTINATION bin)

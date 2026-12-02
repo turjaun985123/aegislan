@@ -1,0 +1,112 @@
+#pragma once
+
+#include "safe_types.hpp"
+
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace aegislan {
+
+struct FileEntry {
+    std::string name;
+    std::string rel_path;
+    bool is_dir{false};
+    uint64_t size{0};
+    int64_t modified_ms{0};
+    std::string mime_type;
+    bool previewable{false};
+};
+
+struct OpenedFile {
+    UniqueFd fd;
+    uint64_t size{0};
+    int64_t modified_ms{0};
+    std::string name;
+    std::string mime_type;
+};
+
+struct FolderSummary {
+    uint64_t files{0};
+    uint64_t dirs{0};
+    uint64_t total_bytes{0};
+    bool truncated{false};
+};
+
+class SafeVfs {
+public:
+    class AtomicUpload {
+    public:
+        AtomicUpload() = default;
+        AtomicUpload(UniqueFd parent_fd, UniqueFd tmp_fd, std::string tmp_name, std::string target_name);
+        ~AtomicUpload();
+
+        AtomicUpload(const AtomicUpload&) = delete;
+        AtomicUpload& operator=(const AtomicUpload&) = delete;
+        AtomicUpload(AtomicUpload&& other) noexcept;
+        AtomicUpload& operator=(AtomicUpload&& other) noexcept;
+
+        [[nodiscard]] Result<void> write_chunk(std::span<const uint8_t> data);
+        [[nodiscard]] Result<void> commit();
+        void abort() noexcept;
+
+        [[nodiscard]] uint64_t bytes_written() const noexcept { return bytes_written_; }
+        [[nodiscard]] const std::string& target_name() const noexcept { return target_name_; }
+
+    private:
+        UniqueFd parent_fd_;
+        UniqueFd tmp_fd_;
+        std::string tmp_name_;
+        std::string target_name_;
+        uint64_t bytes_written_{0};
+        bool committed_{false};
+    };
+
+    [[nodiscard]] static Result<SafeVfs> create(const std::filesystem::path& root_dir,
+                                                bool allow_hidden);
+
+    SafeVfs(const SafeVfs&) = delete;
+    SafeVfs& operator=(const SafeVfs&) = delete;
+    SafeVfs(SafeVfs&&) noexcept = default;
+    SafeVfs& operator=(SafeVfs&&) noexcept = default;
+
+    [[nodiscard]] const std::string& root_path() const noexcept { return root_path_; }
+    [[nodiscard]] const std::string& root_name() const noexcept { return root_name_; }
+
+    [[nodiscard]] Result<std::vector<FileEntry>> list_directory(std::string_view rel_path) const;
+    [[nodiscard]] Result<OpenedFile> open_file_for_read(std::string_view rel_path) const;
+    [[nodiscard]] Result<AtomicUpload> begin_atomic_upload(std::string_view dir_rel_path,
+                                                           std::string_view raw_filename) const;
+    [[nodiscard]] Result<void> create_directory(std::string_view parent_rel_path,
+                                                std::string_view folder_name) const;
+    [[nodiscard]] Result<void> rename_entry(std::string_view rel_path,
+                                            std::string_view new_name) const;
+    [[nodiscard]] Result<void> delete_entry(std::string_view rel_path) const;
+
+    [[nodiscard]] FolderSummary compute_summary(size_t max_entries = 10000) const;
+
+    [[nodiscard]] static Result<std::string> percent_decode_strict(std::string_view input);
+    [[nodiscard]] static std::string mime_type_for_name(std::string_view filename);
+    [[nodiscard]] static bool is_previewable_mime(std::string_view mime);
+    [[nodiscard]] static std::string normalize_clean_rel_path(std::span<const std::string> segments);
+
+private:
+    SafeVfs(UniqueFd root_fd, std::string root_path, std::string root_name, bool allow_hidden);
+
+    [[nodiscard]] Result<std::vector<std::string>> split_and_validate(std::string_view rel_path,
+                                                                      bool percent_decode) const;
+    [[nodiscard]] Result<std::string> validate_single_name(std::string_view raw_name) const;
+    [[nodiscard]] Result<UniqueFd> open_dir_chain(std::span<const std::string> segments) const;
+    [[nodiscard]] Result<void> remove_dir_recursive_locked(int parent_fd,
+                                                           const std::string& name,
+                                                           int depth) const;
+
+    UniqueFd root_fd_;
+    std::string root_path_;
+    std::string root_name_;
+    bool allow_hidden_{false};
+};
+
+}  // namespace aegislan

@@ -1,0 +1,131 @@
+#pragma once
+
+#include "auth.hpp"
+#include "config.hpp"
+#include "http_parser.hpp"
+#include "http_types.hpp"
+#include "logger.hpp"
+#include "net_utils.hpp"
+#include "safe_vfs.hpp"
+
+#include <chrono>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace aegislan {
+
+class Router {
+public:
+    Router(const ServerConfig& cfg,
+           const SafeVfs& vfs,
+           AuthManager& auth,
+           Logger& logger,
+           ServerStats& stats,
+           std::vector<LanInterface> interfaces,
+           std::string hostname);
+
+    // client_fd is required only for streaming uploads.
+    [[nodiscard]] HttpResponse handle(const HttpRequest& req,
+                                      int client_fd,
+                                      std::string_view client_ip);
+
+    [[nodiscard]] bool host_allowed(std::string_view host_header) const;
+    [[nodiscard]] std::string primary_url() const;
+    [[nodiscard]] const std::vector<std::string>& allowed_hosts() const noexcept {
+        return allowed_hosts_;
+    }
+
+private:
+    struct RequestContext {
+        std::string token;
+        bool authenticated{false};
+        bool read_allowed{false};
+        bool write_allowed{false};
+    };
+
+    [[nodiscard]] RequestContext make_context(const HttpRequest& req) const;
+    [[nodiscard]] bool csrf_ok(const HttpRequest& req) const;
+    [[nodiscard]] bool rate_limit_ok(std::string_view client_ip);
+
+    [[nodiscard]] HttpResponse route(const HttpRequest& req,
+                                     int client_fd,
+                                     std::string_view client_ip,
+                                     const RequestContext& ctx);
+
+    [[nodiscard]] HttpResponse handle_info(const HttpRequest& req, const RequestContext& ctx);
+    [[nodiscard]] HttpResponse handle_session(const HttpRequest& req, const RequestContext& ctx);
+    [[nodiscard]] HttpResponse handle_auth(const HttpRequest& req,
+                                           int client_fd,
+                                           std::string_view client_ip);
+    [[nodiscard]] HttpResponse handle_logout(const HttpRequest& req);
+    [[nodiscard]] HttpResponse handle_list(const HttpRequest& req, const RequestContext& ctx);
+    [[nodiscard]] HttpResponse handle_search(const HttpRequest& req, const RequestContext& ctx);
+    [[nodiscard]] HttpResponse handle_file(const HttpRequest& req, const RequestContext& ctx);
+    [[nodiscard]] HttpResponse handle_preview(const HttpRequest& req, const RequestContext& ctx);
+    [[nodiscard]] HttpResponse handle_upload(const HttpRequest& req,
+                                             int client_fd,
+                                             std::string_view client_ip,
+                                             const RequestContext& ctx);
+    [[nodiscard]] HttpResponse handle_mkdir(const HttpRequest& req,
+                                            int client_fd,
+                                            const RequestContext& ctx);
+    [[nodiscard]] HttpResponse handle_rename(const HttpRequest& req,
+                                             int client_fd,
+                                             const RequestContext& ctx);
+    [[nodiscard]] HttpResponse handle_delete(const HttpRequest& req, std::string_view client_ip,
+                                             const RequestContext& ctx);
+    [[nodiscard]] HttpResponse handle_logs(const HttpRequest& req, const RequestContext& ctx);
+    [[nodiscard]] HttpResponse handle_qr(const HttpRequest& req);
+    [[nodiscard]] HttpResponse handle_asset(std::string_view path, const HttpRequest& req);
+    [[nodiscard]] HttpResponse handle_not_found(const HttpRequest& req);
+
+    [[nodiscard]] HttpResponse json_error(uint16_t status,
+                                          std::string_view code,
+                                          std::string_view message,
+                                          bool close = false) const;
+    [[nodiscard]] HttpResponse json_ok(std::string body, uint16_t status = 200) const;
+    [[nodiscard]] bool require_read(const RequestContext& ctx, HttpResponse& out) const;
+    [[nodiscard]] bool require_write(const RequestContext& ctx, HttpResponse& out) const;
+
+    [[nodiscard]] std::optional<std::string> query_path(const HttpRequest& req,
+                                                        std::string_view fallback) const;
+    [[nodiscard]] std::string entry_json(const FileEntry& entry) const;
+    [[nodiscard]] static std::string file_kind(const FileEntry& entry);
+    [[nodiscard]] FolderSummary cached_summary() const;
+    [[nodiscard]] bool is_allowed_host(std::string_view host) const;
+    [[nodiscard]] static std::string content_disposition(std::string_view filename,
+                                                         bool attachment);
+    [[nodiscard]] static std::string make_etag(uint64_t size, int64_t mtime_ms);
+    [[nodiscard]] static std::string http_date(int64_t epoch_ms);
+    [[nodiscard]] static std::string url_for(std::string_view ip, uint16_t port);
+    void log_vfs_denial(std::string_view client_ip,
+                        std::string_view path,
+                        const Error& error) const;
+
+    const ServerConfig& cfg_;
+    const SafeVfs& vfs_;
+    AuthManager& auth_;
+    Logger& logger_;
+    ServerStats& stats_;
+    std::vector<LanInterface> interfaces_;
+    std::string hostname_;
+    std::vector<std::string> allowed_hosts_;
+    std::string primary_url_;
+
+    mutable std::mutex summary_mutex_;
+    mutable std::optional<FolderSummary> summary_cache_;
+    mutable std::chrono::steady_clock::time_point summary_cached_at_{};
+
+    mutable std::mutex rate_mutex_;
+    struct RateBucket {
+        double tokens{300.0};
+        std::chrono::steady_clock::time_point last{std::chrono::steady_clock::now()};
+    };
+    mutable std::unordered_map<std::string, RateBucket> rate_buckets_;
+};
+
+}  // namespace aegislan

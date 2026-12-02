@@ -1,0 +1,142 @@
+#include "discovery.hpp"
+
+#include <arpa/inet.h>
+#include <array>
+#include <chrono>
+#include <cstring>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sstream>
+#include <sys/socket.h>
+#include <unistd.h>
+
+namespace aegislan {
+
+namespace {
+constexpr std::string_view kMagic = "AEGISLAN_DISCOVER_V1";
+constexpr size_t kMaxReplyPerSecond = 40;
+}  // namespace
+
+DiscoveryService::DiscoveryService(uint16_t discovery_port,
+                                   uint16_t http_port,
+                                   std::string server_ip,
+                                   std::string hostname,
+                                   std::string root_name,
+                                   SecurityMode security_mode,
+                                   Logger& logger)
+    : discovery_port_(discovery_port),
+      http_port_(http_port),
+      server_ip_(std::move(server_ip)),
+      hostname_(std::move(hostname)),
+      root_name_(std::move(root_name)),
+      security_mode_(security_mode),
+      logger_(logger) {}
+
+DiscoveryService::~DiscoveryService() {
+    stop();
+}
+
+bool DiscoveryService::start() {
+    if (running_.load(std::memory_order_acquire)) return true;
+
+    UniqueFd sock(::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0));
+    if (!sock.valid()) {
+        logger_.log(LogLevel::Warn, "DISC", "Unable to create discovery socket");
+        return false;
+    }
+
+    const int yes = 1;
+    (void)::setsockopt(sock.get(), SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    (void)::setsockopt(sock.get(), SOL_SOCKET, SO_BROADCAST, &yes, sizeof(yes));
+
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(discovery_port_);
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (::bind(sock.get(), reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+        logger_.log(LogLevel::Warn, "DISC",
+                    std::string("Discovery port ") + std::to_string(discovery_port_) +
+                        " unavailable: " + std::strerror(errno));
+        return false;
+    }
+
+    socket_ = std::move(sock);
+    running_.store(true, std::memory_order_release);
+    try {
+        thread_ = std::thread([this] { run_loop(); });
+    } catch (const std::exception& ex) {
+        running_.store(false, std::memory_order_release);
+        logger_.log(LogLevel::Warn, "DISC",
+                    std::string("Unable to start discovery thread: ") + ex.what());
+        return false;
+    }
+    logger_.log(LogLevel::Debug, "DISC",
+                "UDP discovery listening on 0.0.0.0:" + std::to_string(discovery_port_));
+    return true;
+}
+
+void DiscoveryService::stop() {
+    running_.store(false, std::memory_order_release);
+    if (thread_.joinable()) thread_.join();
+    socket_.reset();
+}
+
+void DiscoveryService::run_loop() {
+    std::array<char, 512> buffer{};
+    double tokens = static_cast<double>(kMaxReplyPerSecond);
+    auto last = std::chrono::steady_clock::now();
+
+    while (running_.load(std::memory_order_acquire)) {
+        pollfd pfd{};
+        pfd.fd = socket_.get();
+        pfd.events = POLLIN;
+        const int ready = ::poll(&pfd, 1, 500);
+        if (!running_.load(std::memory_order_acquire)) break;
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (ready == 0) continue;
+
+        sockaddr_in sender{};
+        socklen_t sender_len = sizeof(sender);
+        const ssize_t n = ::recvfrom(socket_.get(), buffer.data(), buffer.size() - 1, 0,
+                                     reinterpret_cast<sockaddr*>(&sender), &sender_len);
+        if (n <= 0) continue;
+        std::string_view request(buffer.data(), static_cast<size_t>(n));
+        while (!request.empty() &&
+               (request.back() == '\n' || request.back() == '\r' || request.back() == ' ')) {
+            request.remove_suffix(1);
+        }
+        if (request != kMagic) continue;
+
+        const auto now = std::chrono::steady_clock::now();
+        const double elapsed =
+            std::chrono::duration_cast<std::chrono::duration<double>>(now - last).count();
+        tokens = std::min(static_cast<double>(kMaxReplyPerSecond),
+                          tokens + elapsed * static_cast<double>(kMaxReplyPerSecond));
+        last = now;
+        if (tokens < 1.0) continue;
+        tokens -= 1.0;
+
+        std::ostringstream json;
+        json << "{\"service\":\"aegislan\""
+             << ",\"version\":\"" << kAppVersion << "\""
+             << ",\"hostname\":\"" << json_escape(hostname_) << "\""
+             << ",\"root\":\"" << json_escape(root_name_) << "\""
+             << ",\"port\":" << http_port_
+             << ",\"mode\":\"" << security_mode_name(security_mode_) << "\""
+             << ",\"requires_pin\":"
+             << ((security_mode_ == SecurityMode::Balanced ||
+                  security_mode_ == SecurityMode::Locked)
+                     ? "true"
+                     : "false")
+             << ",\"url\":\"http://" << server_ip_ << ':' << http_port_ << "\"}";
+        const std::string reply = json.str();
+
+        (void)::sendto(socket_.get(), reply.data(), reply.size(), 0,
+                       reinterpret_cast<const sockaddr*>(&sender), sender_len);
+    }
+}
+
+}  // namespace aegislan

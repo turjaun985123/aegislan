@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="AegisLAN">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#101b2f"/>
+      <stop offset="1" stop-color="#070c16"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5eead4"/>
+      <stop offset=".52" stop-color="#38bdf8"/>
+      <stop offset="1" stop-color="#a78bfa"/>
+    </linearGradient>
+    <linearGradient id="shield" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5eead4" stop-opacity=".22"/>
+      <stop offset="1" stop-color="#a78bfa" stop-opacity=".08"/>
+    </linearGradient>
+    <radialGradient id="glow" cx=".5" cy=".18" r=".75">
+      <stop offset="0" stop-color="#38bdf8" stop-opacity=".5"/>
+      <stop offset="1" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="1" y="1" width="62" height="62" rx="16" fill="url(#tile)" stroke="#1e2c45" stroke-width="1.5"/>
+  <circle cx="32" cy="16" r="22" fill="url(#glow)"/>
+  <path d="M32 10.5 48.5 17v12.6c0 9.4-6.7 17.4-16.5 20.9C22.2 47 15.5 39 15.5 29.6V17L32 10.5Z"
+        fill="url(#shield)" stroke="url(#edge)" stroke-width="2.2" stroke-linejoin="round"/>
+  <path d="M32 21.5v9.2" stroke="url(#edge)" stroke-width="2.6" stroke-linecap="round"/>
+  <circle cx="32" cy="36.4" r="3.1" fill="url(#edge)"/>
+  <circle cx="20.5" cy="25.5" r="1.5" fill="#5eead4"/>
+  <circle cx="43.5" cy="25.5" r="1.5" fill="#a78bfa"/>
+  <path d="M21.8 26.6 29 31.2M42.2 26.6 35 31.2" stroke="#7dd3fc" stroke-opacity=".55" stroke-width="1.2" stroke-linecap="round"/>
+</svg>
