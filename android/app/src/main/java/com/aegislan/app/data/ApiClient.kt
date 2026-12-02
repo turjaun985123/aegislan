@@ -152,23 +152,56 @@ class ApiClient(
         return execute(request)
     }
 
-    fun download(path: String, target: File) {
+    /**
+     * Streams `GET /api/file?path=…` into [sink], invoking [onProgress] with
+     * the cumulative bytes read and the total content length (null when the
+     * server did not send one). Blocking — call off the main thread.
+     *
+     * The token travels only in the `Authorization` header (via [authorized]);
+     * it is never placed in the URL. The sink is NOT closed: the caller owns
+     * it (e.g. a MediaStore stream from [DownloadStore]).
+     *
+     * @throws ApiException on a non-2xx response (server `code` when present)
+     * @throws IOException on transport failure or an empty body
+     */
+    fun downloadTo(
+        path: String,
+        sink: java.io.OutputStream,
+        onProgress: (read: Long, total: Long?) -> Unit,
+    ) {
         val request = get(urlBuilder("/api/file").addQueryParameter("path", path).build())
         http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 val text = response.body?.string().orEmpty()
                 throw ApiException(
                     response.code,
-                    "DOWNLOAD_FAILED",
+                    parseErrorMessageCode(text) ?: "DOWNLOAD_FAILED",
                     parseErrorMessage(text) ?: "Download failed (${response.code})",
                 )
             }
-            val stream = response.body?.byteStream()
-                ?: throw IOException("The server returned an empty file")
-            target.parentFile?.mkdirs()
-            stream.use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
+            val body = response.body ?: throw IOException("The server returned an empty file")
+            val total = body.contentLength().takeIf { it >= 0L }
+            body.byteStream().use { input ->
+                val buffer = ByteArray(DOWNLOAD_BUFFER_SIZE)
+                var readTotal = 0L
+                onProgress(0L, total)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    sink.write(buffer, 0, read)
+                    readTotal += read
+                    onProgress(readTotal, total)
+                }
+                sink.flush()
             }
+        }
+    }
+
+    /** Legacy file-target download; thin wrapper over [downloadTo]. */
+    fun download(path: String, target: File) {
+        target.parentFile?.mkdirs()
+        target.outputStream().use { output ->
+            downloadTo(path, output) { _, _ -> }
         }
     }
 
@@ -231,8 +264,12 @@ class ApiClient(
     private fun parseErrorMessage(text: String): String? =
         runCatching { JSONObject(text).optString("error") }.getOrNull()?.takeIf { it.isNotBlank() }
 
+    private fun parseErrorMessageCode(text: String): String? =
+        runCatching { JSONObject(text).optString("code") }.getOrNull()?.takeIf { it.isNotBlank() }
+
     companion object {
         private const val HEADER_CSRF = "X-AegisLAN"
+        private const val DOWNLOAD_BUFFER_SIZE = 64 * 1024
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaTypeOrNull()
         private val EMPTY_BODY = ByteArray(0).toRequestBody(null)
 

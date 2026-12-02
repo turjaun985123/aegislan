@@ -52,6 +52,7 @@ import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.Wifi
@@ -107,6 +108,8 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.aegislan.app.AegisViewModel
 import com.aegislan.app.AppUiState
+import com.aegislan.app.DownloadItem
+import com.aegislan.app.DownloadStatus
 import com.aegislan.app.PreviewState
 import com.aegislan.app.UploadProgress
 import com.aegislan.app.data.LogEntry
@@ -243,6 +246,11 @@ fun VaultScreen(state: AppUiState, viewModel: AegisViewModel) {
                         onRename = { dialog = VaultDialog.Rename(it) },
                         onDelete = { dialog = VaultDialog.Delete(it) },
                         onOpenExternally = viewModel::openExternally,
+                        onDownload = viewModel::download,
+                        onCancelDownload = viewModel::cancelDownload,
+                        onRetryDownload = viewModel::retryDownload,
+                        onOpenDownloaded = viewModel::openDownloaded,
+                        onShareDownloaded = viewModel::shareDownloaded,
                         onClearFinished = viewModel::clearFinishedUploads,
                     )
                     1 -> ActivityTab(
@@ -412,6 +420,11 @@ private fun FilesTab(
     onRename: (VaultEntry) -> Unit,
     onDelete: (VaultEntry) -> Unit,
     onOpenExternally: (VaultEntry) -> Unit,
+    onDownload: (VaultEntry) -> Unit,
+    onCancelDownload: (Long) -> Unit,
+    onRetryDownload: (Long) -> Unit,
+    onOpenDownloaded: (DownloadItem) -> Unit,
+    onShareDownloaded: (DownloadItem) -> Unit,
     onClearFinished: () -> Unit,
 ) {
     var menuFor by remember { mutableStateOf<String?>(null) }
@@ -511,6 +524,18 @@ private fun FilesTab(
             }
         }
 
+        if (state.downloads.isNotEmpty()) {
+            item {
+                DownloadsCard(
+                    downloads = state.downloads,
+                    onCancelDownload = onCancelDownload,
+                    onRetryDownload = onRetryDownload,
+                    onOpenDownloaded = onOpenDownloaded,
+                    onShareDownloaded = onShareDownloaded,
+                )
+            }
+        }
+
         when {
             state.loading && state.entries.isEmpty() -> item { LoadingBlock() }
             state.entries.isEmpty() -> item {
@@ -539,6 +564,10 @@ private fun FilesTab(
                     onOpenExternally = {
                         menuFor = null
                         onOpenExternally(entry)
+                    },
+                    onDownload = {
+                        menuFor = null
+                        onDownload(entry)
                     },
                     onRename = {
                         menuFor = null
@@ -735,6 +764,137 @@ private fun UploadsCard(uploads: List<UploadProgress>, onClearFinished: () -> Un
 }
 
 @Composable
+private fun DownloadsCard(
+    downloads: List<DownloadItem>,
+    onCancelDownload: (Long) -> Unit,
+    onRetryDownload: (Long) -> Unit,
+    onOpenDownloaded: (DownloadItem) -> Unit,
+    onShareDownloaded: (DownloadItem) -> Unit,
+) {
+    GlassCard(padding = 14.dp) {
+        Text(
+            if (downloads.size > 6) "Downloads (${downloads.size})" else "Downloads",
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+            "Saved to Download/AegisLan on this phone",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        // AppUiState.downloads is newest first, so the head is most recent.
+        downloads.take(6).forEach { item ->
+            val statusText = when (item.status) {
+                DownloadStatus.QUEUED -> "Queued"
+                DownloadStatus.RUNNING -> item.progress?.let {
+                    "Downloading ${(it * 100).toInt()}%"
+                } ?: "Downloading…"
+                DownloadStatus.DONE -> "Saved"
+                DownloadStatus.FAILED -> item.error?.let { "Failed: $it" } ?: "Failed"
+                DownloadStatus.CANCELLED -> "Cancelled"
+            }
+            val statusColor = when (item.status) {
+                DownloadStatus.FAILED -> Rose
+                DownloadStatus.DONE -> Mint
+                DownloadStatus.RUNNING -> Teal
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            Column(Modifier.padding(top = 8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        item.name,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (item.size > 0) {
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            formatBytes(item.size),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    statusText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = statusColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (item.status == DownloadStatus.RUNNING) {
+                    Spacer(Modifier.height(6.dp))
+                    val progress = item.progress
+                    if (progress != null) {
+                        LinearProgressIndicator(
+                            progress = { progress.coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(99.dp)),
+                            color = Teal,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(99.dp)),
+                            color = Teal,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                        )
+                    }
+                }
+                when (item.status) {
+                    DownloadStatus.QUEUED, DownloadStatus.RUNNING -> Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = { onCancelDownload(item.id) }) {
+                            Text("Cancel", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    DownloadStatus.FAILED, DownloadStatus.CANCELLED -> Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = { onRetryDownload(item.id) }) {
+                            Text("Retry", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    DownloadStatus.DONE -> Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = { onOpenDownloaded(item) }) {
+                            Icon(
+                                Icons.Rounded.OpenInNew,
+                                null,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text("Open", style = MaterialTheme.typography.bodySmall)
+                        }
+                        TextButton(onClick = { onShareDownloaded(item) }) {
+                            Icon(
+                                Icons.Rounded.Share,
+                                null,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text("Share", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun FileRow(
     entry: VaultEntry,
     canWrite: Boolean,
@@ -743,6 +903,7 @@ private fun FileRow(
     onDismissMenu: () -> Unit,
     onOpen: () -> Unit,
     onOpenExternally: () -> Unit,
+    onDownload: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -821,6 +982,11 @@ private fun FileRow(
                             text = { Text("Open with app") },
                             leadingIcon = { Icon(Icons.Rounded.OpenInNew, null) },
                             onClick = onOpenExternally,
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Download") },
+                            leadingIcon = { Icon(Icons.Rounded.Download, null) },
+                            onClick = onDownload,
                         )
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -1354,7 +1520,7 @@ private fun ExternalPreview(entry: VaultEntry, viewModel: AegisViewModel) {
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            "AegisLAN downloads it to the app cache first, then hands it to Android.",
+            "AegisLAN saves it to Download/AegisLan on this phone, then hands it to Android.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

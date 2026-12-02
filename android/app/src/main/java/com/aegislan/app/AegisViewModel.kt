@@ -4,22 +4,28 @@ import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import android.os.StatFs
 import android.provider.OpenableColumns
-import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.aegislan.app.data.ApiClient
 import com.aegislan.app.data.ApiException
+import com.aegislan.app.data.DownloadStore
 import com.aegislan.app.data.LanDiscovery
 import com.aegislan.app.data.SavedSession
 import com.aegislan.app.data.ScanResult
 import com.aegislan.app.data.TokenStore
 import com.aegislan.app.data.VaultEntry
+import com.aegislan.app.data.dedupeName
+import com.aegislan.app.data.sanitizeDownloadName
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -35,6 +41,13 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
     private var api: ApiClient? = null
+
+    // ---- Downloads (W4, contract §3) ----
+    private val downloadJobs = mutableMapOf<Long, Job>()
+    private val downloadEntries = mutableMapOf<Long, VaultEntry>()
+    private val pendingOpenIds = mutableSetOf<Long>()
+    private var nextDownloadId = 1L
+    private val downloadStore: DownloadStore by lazy { DownloadStore(getApplication()) }
 
     init {
         restoreSession()
@@ -492,25 +505,237 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(preview = null) }
     }
 
-    fun openExternally(entry: VaultEntry) {
-        val client = api ?: return
+    // ---- Downloads (W4, contract §3) ----
+
+    fun download(entry: VaultEntry) {
+        enqueueDownload(entry)
+    }
+
+    /**
+     * Starts a persistent download into public `Download/AegisLan` via
+     * [DownloadStore]. Returns the new item's id, or null when the request is
+     * a no-op (no client, a directory, or the same path already QUEUED/RUNNING).
+     */
+    private fun enqueueDownload(entry: VaultEntry): Long? {
+        val client = api ?: return null
+        if (entry.isDir) return null
+        val duplicate = _state.value.downloads.any {
+            it.entryPath == entry.path &&
+                (it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.RUNNING)
+        }
+        if (duplicate) return null
         val app = getApplication<Application>()
-        viewModelScope.launch {
+        val id = nextDownloadId++
+        downloadEntries[id] = entry
+        _state.update {
+            it.copy(
+                downloads = listOf(
+                    DownloadItem(
+                        id = id,
+                        entryPath = entry.path,
+                        name = entry.name,
+                        size = entry.size,
+                        progress = 0f,
+                        status = DownloadStatus.QUEUED,
+                    ),
+                ) + it.downloads,
+            )
+        }
+        val job = viewModelScope.launch(Dispatchers.IO) {
+            val scope = this
+            var handle: DownloadStore.Handle? = null
             try {
-                val safeName = entry.name.substringAfterLast('/').ifBlank { "download" }
-                val target = File(app.cacheDir, "downloads/$safeName")
-                withContext(Dispatchers.IO) { client.download(entry.path, target) }
-                val uri = FileProvider.getUriForFile(app, "${app.packageName}.files", target)
-                val intent = Intent(Intent.ACTION_VIEW)
-                    .setDataAndType(uri, entry.mime.ifBlank { "*/*" })
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                app.startActivity(intent)
-            } catch (_: ActivityNotFoundException) {
-                _state.update { it.copy(notice = "No installed app can open this file type") }
+                updateDownload(id) { it.copy(status = DownloadStatus.RUNNING) }
+                // Storage-space pre-check. Approximation: StatFs on the app
+                // cache dir's filesystem stands in for the downloads volume —
+                // on typical devices both live on the same internal storage
+                // partition, but this is not the exact MediaStore volume.
+                if (entry.size > 0) {
+                    val usable = StatFs(app.cacheDir.path).availableBytes
+                    if (entry.size > usable) {
+                        updateDownload(id) {
+                            it.copy(
+                                status = DownloadStatus.FAILED,
+                                error = "Not enough storage space",
+                            )
+                        }
+                        return@launch
+                    }
+                }
+                val displayName = dedupeName(sanitizeDownloadName(entry.name)) {
+                    downloadStore.exists(it)
+                }
+                updateDownload(id) { it.copy(name = displayName) }
+                val begun = downloadStore.begin(
+                    displayName,
+                    entry.mime.ifBlank { "application/octet-stream" },
+                )
+                handle = begun
+                var lastReported: Float? = null
+                var reportedIndeterminate = false
+                downloadStore.openOutputStream(begun).use { sink ->
+                    client.downloadTo(entry.path, sink) { transferred, total ->
+                        // downloadTo is blocking with no suspension points, so
+                        // cancellation is checked here (fires per buffer read).
+                        if (!scope.isActive) throw CancellationException("Download cancelled")
+                        if (total != null && total > 0) {
+                            val fraction = (transferred.toDouble() / total.toDouble())
+                                .toFloat().coerceIn(0f, 1f)
+                            // Throttle: only publish when progress moves by
+                            // >= 1%, or when it reaches completion.
+                            val last = lastReported
+                            val shouldReport = when {
+                                last == null -> true
+                                fraction >= 1f -> last < 1f
+                                else -> fraction - last >= 0.01f
+                            }
+                            if (shouldReport) {
+                                lastReported = fraction
+                                updateDownload(id) { it.copy(progress = fraction) }
+                            }
+                        } else if (!reportedIndeterminate) {
+                            // Unknown total: publish indeterminate progress once.
+                            reportedIndeterminate = true
+                            updateDownload(id) { it.copy(progress = null) }
+                        }
+                    }
+                }
+                downloadStore.complete(begun)
+                handle = null
+                val contentUri = downloadStore.uriFor(begun).toString()
+                updateDownload(id) {
+                    it.copy(
+                        status = DownloadStatus.DONE,
+                        progress = 1f,
+                        contentUri = contentUri,
+                        error = null,
+                    )
+                }
+                if (pendingOpenIds.remove(id)) {
+                    _state.value.downloads.firstOrNull { it.id == id }?.let(::openDownloaded)
+                }
+            } catch (e: CancellationException) {
+                pendingOpenIds.remove(id)
+                handle?.let { runCatching { downloadStore.abandon(it) } }
+                updateDownload(id) { it.copy(status = DownloadStatus.CANCELLED, error = null) }
+                throw e
             } catch (e: Exception) {
-                handleError(e)
+                pendingOpenIds.remove(id)
+                handle?.let { runCatching { downloadStore.abandon(it) } }
+                updateDownload(id) {
+                    it.copy(status = DownloadStatus.FAILED, error = friendly(e))
+                }
+            } finally {
+                downloadJobs.remove(id)
             }
         }
+        downloadJobs[id] = job
+        return id
+    }
+
+    private fun updateDownload(id: Long, transform: (DownloadItem) -> DownloadItem) {
+        _state.update { current ->
+            current.copy(
+                downloads = current.downloads.map { if (it.id == id) transform(it) else it },
+            )
+        }
+    }
+
+    fun cancelDownload(id: Long) {
+        // The job's CancellationException path marks the item CANCELLED and
+        // abandons the partial store entry.
+        downloadJobs[id]?.cancel()
+    }
+
+    fun retryDownload(id: Long) {
+        val item = _state.value.downloads.firstOrNull { it.id == id } ?: return
+        if (item.status != DownloadStatus.FAILED && item.status != DownloadStatus.CANCELLED) {
+            return
+        }
+        // Prefer the session's original entry (full mime/kind); fall back to a
+        // minimal reconstruction from the fields kept on the item itself.
+        val entry = downloadEntries[id] ?: VaultEntry(
+            name = item.name,
+            path = item.entryPath,
+            isDir = false,
+            size = item.size,
+            modifiedMs = 0L,
+            mime = "application/octet-stream",
+            kind = "file",
+            previewable = false,
+        )
+        download(entry)
+    }
+
+    fun openDownloaded(item: DownloadItem) {
+        val uriString = item.contentUri
+        if (uriString.isNullOrBlank()) {
+            _state.update { it.copy(notice = "This download is not available yet") }
+            return
+        }
+        val app = getApplication<Application>()
+        try {
+            val uri = Uri.parse(uriString)
+            val intent = Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, app.contentResolver.getType(uri) ?: "*/*")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            app.startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            _state.update { it.copy(notice = "No installed app can open this file type") }
+        } catch (e: Exception) {
+            _state.update { it.copy(notice = friendly(e)) }
+        }
+    }
+
+    fun shareDownloaded(item: DownloadItem) {
+        val uriString = item.contentUri
+        if (uriString.isNullOrBlank()) {
+            _state.update { it.copy(notice = "This download is not available yet") }
+            return
+        }
+        val app = getApplication<Application>()
+        try {
+            val uri = Uri.parse(uriString)
+            val send = Intent(Intent.ACTION_SEND)
+                .setType(app.contentResolver.getType(uri) ?: "*/*")
+                .putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val chooser = Intent.createChooser(send, "Share ${item.name}")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            app.startActivity(chooser)
+        } catch (_: ActivityNotFoundException) {
+            _state.update { it.copy(notice = "No installed app can share this file") }
+        } catch (e: Exception) {
+            _state.update { it.copy(notice = friendly(e)) }
+        }
+    }
+
+    /**
+     * Open = download-and-open (W4): never touches cacheDir/FileProvider.
+     * A DONE download for this path opens immediately; otherwise a persistent
+     * download is started (or reused if already in flight) and opened from
+     * its success path once it completes.
+     */
+    fun openExternally(entry: VaultEntry) {
+        val done = _state.value.downloads.firstOrNull {
+            it.entryPath == entry.path &&
+                it.status == DownloadStatus.DONE &&
+                !it.contentUri.isNullOrBlank()
+        }
+        if (done != null) {
+            openDownloaded(done)
+            return
+        }
+        val inFlight = _state.value.downloads.firstOrNull {
+            it.entryPath == entry.path &&
+                (it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.RUNNING)
+        }
+        if (inFlight != null) {
+            pendingOpenIds.add(inFlight.id)
+            return
+        }
+        val id = enqueueDownload(entry) ?: return
+        pendingOpenIds.add(id)
     }
 
     fun loadLogs() {

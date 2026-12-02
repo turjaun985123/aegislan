@@ -15,6 +15,19 @@ data class UploadProgress(
     val error: String? = null,
 )
 
+enum class DownloadStatus { QUEUED, RUNNING, DONE, FAILED, CANCELLED }
+
+data class DownloadItem(
+    val id: Long,
+    val entryPath: String,
+    val name: String,
+    val size: Long,
+    val progress: Float?,
+    val status: DownloadStatus,
+    val contentUri: String? = null,
+    val error: String? = null,
+)
+
 data class PreviewState(
     val entry: VaultEntry,
     val text: String? = null,
@@ -36,6 +49,8 @@ data class AppUiState(
     val logs: List<LogEntry> = emptyList(),
     val logsLoading: Boolean = false,
     val uploads: List<UploadProgress> = emptyList(),
+    /** Persistent downloads (W4 contract §3), newest first. */
+    val downloads: List<DownloadItem> = emptyList(),
     val discovered: List<DiscoveredServer> = emptyList(),
     val discovering: Boolean = false,
     /** One-shot request for the Connect screen to focus the PIN field (pairing fallback). */
