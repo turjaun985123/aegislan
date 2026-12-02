@@ -5,6 +5,16 @@
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
+  function loadSort() {
+    try {
+      const saved = JSON.parse(localStorage.getItem("aegislan.sort") || "null");
+      if (saved && ["name", "size", "date", "type"].includes(saved.key)) {
+        return { key: saved.key, dir: saved.dir === -1 ? -1 : 1 };
+      }
+    } catch { /* fall through to default */ }
+    return { key: "name", dir: 1 };
+  }
+
   const state = {
     info: null,
     session: null,
@@ -14,11 +24,19 @@
     theme: localStorage.getItem("aegislan.theme") || "dark",
     searching: false,
     query: "",
+    pathBeforeSearch: null,
+    sort: loadSort(),
+    selected: new Set(),
+    lastSelectedIndex: -1,
     logTimer: null,
     activeView: "files",
     uploading: 0,
     connection: "checking",
   };
+
+  // Monotonic token for list/search requests: a response whose token is no
+  // longer current is stale and must never overwrite newer state.
+  let listSeq = 0;
 
   const el = {
     shell: $("#shell"),
@@ -55,6 +73,12 @@
     folderName: $("#folderName"),
     folderCount: $("#folderCount"),
     newFolderBtn: $("#newFolderBtn"),
+    // Seat A shells (W6): may be absent until A's HTML lands — always guard.
+    sortSelect: $("#sortSelect"),
+    sortDir: $("#sortDir"),
+    refreshFiles: $("#refreshFiles"),
+    contextMenu: $("#contextMenu"),
+    selectionBar: null, // created lazily by renderSelectionBar()
     content: $("#content"),
     fileArea: $("#fileArea"),
     emptyState: $("#emptyState"),
@@ -344,7 +368,7 @@
   function applyTheme() {
     document.documentElement.dataset.theme = state.theme;
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", state.theme === "dark" ? "#070b14" : "#f2f5fb");
+    if (meta) meta.setAttribute("content", state.theme === "dark" ? "#10151C" : "#F7F8FA");
     const use = el.themeToggle.querySelector("use");
     if (use) use.setAttribute("href", state.theme === "dark" ? "#i-sun" : "#i-moon");
   }
@@ -392,8 +416,19 @@
     const summary = info.summary || {};
     el.statFiles.textContent = summary.files != null ? summary.files.toLocaleString() : "—";
     el.statBytes.textContent = summary.bytes != null ? formatBytes(summary.bytes) : "—";
-    const pct = summary.truncated ? 100 : Math.min(100, Math.max(4, Math.log10((summary.bytes || 0) + 10) * 12));
-    el.vaultMeter.value = pct;
+    // Real vault stats as text (W6): the old log10 "meter" depicted a fake
+    // quota. The <progress> element is removed from the DOM here; its
+    // .vault-meter wrapper now carries plain text stats instead.
+    if (el.vaultMeter) {
+      const stats = document.createElement("span");
+      stats.className = "vault-stats";
+      const files = summary.files != null ? Number(summary.files).toLocaleString() : "—";
+      const dirs = summary.dirs != null ? Number(summary.dirs).toLocaleString() : "—";
+      const bytes = summary.bytes != null ? formatBytes(summary.bytes) : "—";
+      stats.textContent = `${files} files · ${dirs} folders · ${bytes}${summary.truncated ? " (partial count)" : ""}`;
+      el.vaultMeter.replaceWith(stats);
+      el.vaultMeter = null;
+    }
 
     const needsPin = Boolean(info.requires_pin);
     el.lockBtn.hidden = !needsPin;
@@ -447,39 +482,212 @@
     });
   }
 
+  /* ---- Sorting (W6) ----------------------------------------------------
+     Folders always come first, regardless of direction; `dir` flips only
+     the within-group order. */
+  function sortedEntries() {
+    const { key, dir } = state.sort;
+    const byKey = (a, b) => {
+      let cmp = 0;
+      if (key === "size") cmp = (Number(a.size) || 0) - (Number(b.size) || 0);
+      else if (key === "date") cmp = (Number(a.modified_ms) || 0) - (Number(b.modified_ms) || 0);
+      else if (key === "type") cmp = String(a.kind || "file").localeCompare(String(b.kind || "file"))
+        || a.name.localeCompare(b.name);
+      else cmp = a.name.localeCompare(b.name);
+      return cmp * dir;
+    };
+    return [...state.entries].sort((a, b) => {
+      if (Boolean(a.is_dir) !== Boolean(b.is_dir)) return a.is_dir ? -1 : 1;
+      return byKey(a, b);
+    });
+  }
+
+  function saveSort() {
+    localStorage.setItem("aegislan.sort", JSON.stringify(state.sort));
+  }
+
+  function updateSortUI() {
+    if (el.sortSelect) el.sortSelect.value = state.sort.key;
+    if (el.sortDir) {
+      const label = state.sort.dir === 1 ? "Ascending — click for descending" : "Descending — click for ascending";
+      el.sortDir.setAttribute("aria-label", label);
+      el.sortDir.title = label;
+      el.sortDir.dataset.dir = String(state.sort.dir);
+      el.sortDir.classList.toggle("is-desc", state.sort.dir === -1);
+    }
+  }
+
+  /* ---- Selection (W6) -------------------------------------------------- */
+  function setSelected(path, on, index) {
+    if (on) state.selected.add(path);
+    else state.selected.delete(path);
+    if (index != null && index >= 0) state.lastSelectedIndex = index;
+    $$(`[data-path="${CSS.escape(path)}"]`, el.fileArea).forEach((node) => {
+      if (!node.classList.contains("file-row") && !node.classList.contains("file-card")) return;
+      node.classList.toggle("is-selected", on);
+      const box = $(".entry-check", node);
+      if (box) box.checked = on;
+    });
+    renderSelectionBar();
+  }
+
+  function clearSelection() {
+    state.selected.clear();
+    state.lastSelectedIndex = -1;
+    $$(".file-row.is-selected, .file-card.is-selected", el.fileArea)
+      .forEach((node) => node.classList.remove("is-selected"));
+    $$(".entry-check", el.fileArea).forEach((box) => { box.checked = false; });
+    renderSelectionBar();
+  }
+
+  function renderSelectionBar() {
+    const count = state.selected.size;
+    if (!el.selectionBar) {
+      if (!count) return;
+      const bar = document.createElement("div");
+      bar.className = "selection-bar";
+      bar.setAttribute("role", "toolbar");
+      bar.setAttribute("aria-label", "Selection actions");
+      bar.innerHTML = `<span class="selection-count"></span>
+        <button class="btn" type="button" data-sel="download">${icon("i-download", "icon-sm")} Download</button>
+        <button class="btn btn-danger" type="button" data-sel="delete">${icon("i-trash", "icon-sm")} Delete</button>
+        <button class="btn" type="button" data-sel="clear">Clear</button>`;
+      el.filesToolbar.after(bar);
+      el.selectionBar = bar;
+      $("[data-sel='download']", bar).addEventListener("click", downloadSelected);
+      $("[data-sel='delete']", bar).addEventListener("click", openDeleteSelected);
+      $("[data-sel='clear']", bar).addEventListener("click", clearSelection);
+    }
+    el.selectionBar.hidden = count === 0;
+    if (count > 0) {
+      $(".selection-count", el.selectionBar).textContent = `${count} selected`;
+      const del = $("[data-sel='delete']", el.selectionBar);
+      if (del) del.hidden = !state.info?.can_write;
+    }
+  }
+
+  function downloadSelected() {
+    // Sequential anchor downloads (small stagger so the browser does not
+    // swallow rapid successive downloads). Folders are skipped.
+    const files = sortedEntries().filter((e) => state.selected.has(e.path) && !e.is_dir);
+    if (!files.length) { toast("No files in the selection", "info"); return; }
+    files.forEach((entry, i) => {
+      window.setTimeout(() => download(entry.path), i * 350);
+    });
+    toast(`Downloading ${files.length} ${files.length === 1 ? "file" : "files"}`);
+  }
+
+  function openDeleteSelected() {
+    if (!state.info?.can_write) { toast("Writes are disabled", "error"); return; }
+    const targets = sortedEntries().filter((e) => state.selected.has(e.path));
+    if (!targets.length) return;
+    const backdrop = modal({
+      title: `Delete ${targets.length} ${targets.length === 1 ? "item" : "items"}?`,
+      body: `<p class="confirm-copy">The selected items will be permanently removed${targets.some((e) => e.is_dir) ? ", including everything inside any selected folders" : ""}. This cannot be undone.</p>`,
+      actions: `<button class="btn" type="button" data-close>Cancel</button>
+        <button class="btn btn-danger" type="button" id="confirmDeleteSelected">Delete</button>`,
+    });
+    $("#confirmDeleteSelected", backdrop).addEventListener("click", async () => {
+      closeModal();
+      let failed = 0;
+      for (const entry of targets) {
+        try {
+          await api(`/api/entry?path=${encodeURIComponent(entry.path)}&confirm=1`, { method: "DELETE" });
+        } catch { failed += 1; }
+      }
+      clearSelection();
+      if (failed) toast(`${failed} item${failed === 1 ? "" : "s"} could not be deleted`, "error");
+      else toast("Deleted");
+      await refresh();
+    });
+  }
+
+  /* ---- Context menu (W6) ----------------------------------------------- */
+  function contextMenuEl() {
+    if (el.contextMenu && document.contains(el.contextMenu)) return el.contextMenu;
+    let menu = $("#contextMenu");
+    if (!menu) {
+      menu = document.createElement("div");
+      menu.id = "contextMenu";
+      menu.className = "context-menu";
+      menu.hidden = true;
+      document.body.appendChild(menu);
+    }
+    el.contextMenu = menu;
+    return menu;
+  }
+
+  function closeContextMenu() {
+    const menu = el.contextMenu;
+    if (menu) menu.hidden = true;
+  }
+
+  function openContextMenu(entry, x, y) {
+    const menu = contextMenuEl();
+    const canWrite = Boolean(state.info?.can_write);
+    const items = [
+      { act: "open", label: entry.is_dir ? "Open" : "Preview" },
+      ...(entry.is_dir ? [] : [{ act: "download", label: "Download" }]),
+      ...(canWrite ? [{ act: "rename", label: "Rename" }] : []),
+      ...(canWrite ? [{ act: "delete", label: "Delete", danger: true }] : []),
+    ];
+    menu.innerHTML = items.map((item) => `<button class="context-menu-item${item.danger ? " danger" : ""}" type="button" data-menu-act="${item.act}">${esc(item.label)}</button>`).join("");
+    menu.hidden = false;
+    // Position at the cursor, clamped to the viewport.
+    const rect = menu.getBoundingClientRect();
+    menu.style.left = `${Math.max(4, Math.min(x, window.innerWidth - rect.width - 8))}px`;
+    menu.style.top = `${Math.max(4, Math.min(y, window.innerHeight - rect.height - 8))}px`;
+    $$("[data-menu-act]", menu).forEach((btn) => {
+      btn.addEventListener("click", () => {
+        closeContextMenu();
+        if (btn.dataset.menuAct === "open") openEntry(entry.path, entry.is_dir);
+        else if (btn.dataset.menuAct === "download") download(entry.path);
+        else if (btn.dataset.menuAct === "rename") openRename(entry.path);
+        else if (btn.dataset.menuAct === "delete") openDelete(entry.path);
+      });
+    });
+  }
+
   function entryRow(entry, index) {
     const kind = entry.kind || "file";
     const meta = entry.is_dir
       ? `<span>Folder</span><span class="dot">·</span><span>${relativeTime(entry.modified_ms)}</span>`
-      : `<span class="file-size">${formatBytes(entry.size)}</span><span class="dot">·</span><span>${relativeTime(entry.modified_ms)}</span>${state.searching ? `<span class="dot">·</span><span>${esc(parentPath(entry.path))}</span>` : ""}`;
-    const actions = state.info?.can_write ? `
-        ${entry.is_dir ? "" : `<button class="icon-btn" type="button" data-act="download" data-path="${esc(entry.path)}" title="Download" aria-label="Download ${esc(entry.name)}">${icon("i-download", "icon-sm")}</button>`}
+      : `<span>${relativeTime(entry.modified_ms)}</span>${state.searching ? `<span class="dot">·</span><span>${esc(parentPath(entry.path))}</span>` : ""}`;
+    // Download is a READ: always rendered for files. Rename/Delete are
+    // writes and stay gated on can_write (W1 fix).
+    const downloadBtn = entry.is_dir ? "" : `<button class="icon-btn" type="button" data-act="download" data-path="${esc(entry.path)}" title="Download" aria-label="Download ${esc(entry.name)}">${icon("i-download", "icon-sm")}</button>`;
+    const writeBtns = state.info?.can_write ? `
         <button class="icon-btn" type="button" data-act="rename" data-path="${esc(entry.path)}" title="Rename" aria-label="Rename ${esc(entry.name)}">${icon("i-edit", "icon-sm")}</button>
         <button class="icon-btn danger" type="button" data-act="delete" data-path="${esc(entry.path)}" title="Delete" aria-label="Delete ${esc(entry.name)}">${icon("i-trash", "icon-sm")}</button>` : "";
-    return `<div class="file-row" role="button" tabindex="0" data-path="${esc(entry.path)}" data-dir="${entry.is_dir}" data-kind="${esc(kind)}">
+    const checked = state.selected.has(entry.path);
+    return `<div class="file-row${checked ? " is-selected" : ""}" role="button" tabindex="0" data-path="${esc(entry.path)}" data-dir="${entry.is_dir}" data-kind="${esc(kind)}" data-index="${index}">
+      <input class="entry-check" type="checkbox" data-path="${esc(entry.path)}" ${checked ? "checked" : ""} aria-label="Select ${esc(entry.name)}">
       <span class="file-icon kind-${esc(kind)}">${icon(icons[kind] || "i-file")}</span>
       <span class="file-main">
         <span class="file-name" title="${esc(entry.name)}">${esc(entry.name)}</span>
         <span class="file-meta">${meta}</span>
       </span>
       ${entry.is_dir ? `<span class="file-size"></span>` : `<span class="file-size">${formatBytes(entry.size)}</span>`}
-      <div class="row-actions">${actions}</div>
+      <div class="row-actions">${downloadBtn}${writeBtns}</div>
       <span class="row-chevron">${entry.is_dir ? icon("i-chevron-right", "icon-sm") : ""}</span>
     </div>`;
   }
 
   function entryCard(entry, index) {
     const kind = entry.kind || "file";
+    // No server thumbnail endpoint exists: /api/file serves the full image.
+    // loading="lazy" + async decoding keep the grid from blocking on them.
     const thumb = kind === "image"
       ? `<img loading="lazy" src="/api/file?path=${encodeURIComponent(entry.path)}" alt="" decoding="async">`
       : `<span class="file-icon kind-${esc(kind)}">${icon(icons[kind] || "i-file")}</span>`;
-    const actions = state.info?.can_write ? `
-      <div class="card-actions">
-        ${entry.is_dir ? "" : `<button class="icon-btn" type="button" data-act="download" data-path="${esc(entry.path)}" title="Download" aria-label="Download">${icon("i-download", "icon-sm")}</button>`}
+    const downloadBtn = entry.is_dir ? "" : `<button class="icon-btn" type="button" data-act="download" data-path="${esc(entry.path)}" title="Download" aria-label="Download">${icon("i-download", "icon-sm")}</button>`;
+    const writeBtns = state.info?.can_write ? `
         <button class="icon-btn" type="button" data-act="rename" data-path="${esc(entry.path)}" title="Rename" aria-label="Rename">${icon("i-edit", "icon-sm")}</button>
-        <button class="icon-btn danger" type="button" data-act="delete" data-path="${esc(entry.path)}" title="Delete" aria-label="Delete">${icon("i-trash", "icon-sm")}</button>
-      </div>` : "";
-    return `<div class="file-card" role="button" tabindex="0" data-path="${esc(entry.path)}" data-dir="${entry.is_dir}" data-kind="${esc(kind)}">
+        <button class="icon-btn danger" type="button" data-act="delete" data-path="${esc(entry.path)}" title="Delete" aria-label="Delete">${icon("i-trash", "icon-sm")}</button>` : "";
+    const actions = (downloadBtn || writeBtns) ? `<div class="card-actions">${downloadBtn}${writeBtns}</div>` : "";
+    const checked = state.selected.has(entry.path);
+    return `<div class="file-card${checked ? " is-selected" : ""}" role="button" tabindex="0" data-path="${esc(entry.path)}" data-dir="${entry.is_dir}" data-kind="${esc(kind)}" data-index="${index}">
+      <input class="entry-check" type="checkbox" data-path="${esc(entry.path)}" ${checked ? "checked" : ""} aria-label="Select ${esc(entry.name)}">
       <span class="thumb">${thumb}</span>
       ${actions}
       <span class="card-body">
@@ -489,8 +697,28 @@
     </div>`;
   }
 
+  function entryNodes() {
+    return $$(".file-row, .file-card", el.fileArea);
+  }
+
+  function focusEntryAt(index) {
+    const nodes = entryNodes();
+    if (!nodes.length) return;
+    const clamped = Math.max(0, Math.min(index, nodes.length - 1));
+    nodes[clamped].focus();
+  }
+
+  function focusedEntry() {
+    const node = document.activeElement?.closest?.(".file-row, .file-card");
+    if (!node || !el.fileArea.contains(node)) return null;
+    return state.entries.find((e) => e.path === node.dataset.path) || null;
+  }
+
   function renderEntries() {
-    const entries = state.entries;
+    const entries = sortedEntries();
+    // Drop selections that no longer exist in this listing.
+    const visible = new Set(state.entries.map((e) => e.path));
+    state.selected.forEach((p) => { if (!visible.has(p)) state.selected.delete(p); });
     const showEmpty = entries.length === 0;
     el.fileArea.classList.toggle("is-grid", state.view === "grid");
     el.fileArea.innerHTML = entries.map((e, i) => state.view === "grid" ? entryCard(e, i) : entryRow(e, i)).join("");
@@ -510,16 +738,83 @@
     el.chipItems.textContent = `${entries.length} ${entries.length === 1 ? "item" : "items"}`;
     el.folderCount.textContent = state.searching ? `${entries.length} results` : `${entries.length} items`;
     el.folderName.textContent = state.searching ? `Search results` : (state.path === "/" ? "All files" : baseName(state.path));
-    $$("[data-path]", el.fileArea).forEach((node) => {
+    entryNodes().forEach((node) => {
+      const path = node.dataset.path;
+      const isDir = node.dataset.dir === "true";
+      const index = Number(node.dataset.index);
+      let suppressClickUntil = 0;
+      // Click behaviour (W6 decision): folders navigate on single click
+      // (unchanged). Files: single click only focuses/selects the row,
+      // double click previews. Ctrl/Cmd+click toggles selection without
+      // opening; Shift+click range-selects in the current (sorted) order.
       node.addEventListener("click", (event) => {
-        if (event.target.closest("[data-act]")) return;
-        openEntry(node.dataset.path, node.dataset.dir === "true");
+        if (event.target.closest("[data-act]") || event.target.closest(".entry-check")) return;
+        if (Date.now() < suppressClickUntil) return; // long-press just fired
+        if (event.ctrlKey || event.metaKey) {
+          event.preventDefault();
+          setSelected(path, !state.selected.has(path), index);
+          node.focus();
+          return;
+        }
+        if (event.shiftKey && state.lastSelectedIndex >= 0) {
+          event.preventDefault();
+          const [lo, hi] = [Math.min(state.lastSelectedIndex, index), Math.max(state.lastSelectedIndex, index)];
+          entries.slice(lo, hi + 1).forEach((e) => setSelected(e.path, true));
+          node.focus();
+          return;
+        }
+        clearSelection();
+        if (isDir) openEntry(path, true);
+        else node.focus();
+      });
+      node.addEventListener("dblclick", (event) => {
+        if (event.target.closest("[data-act]") || event.target.closest(".entry-check")) return;
+        if (!isDir) openEntry(path, false);
       });
       node.addEventListener("keydown", (event) => {
         if (event.key === "Enter" || event.key === " ") {
+          if (event.target !== node) return; // let inner controls keep their keys
           event.preventDefault();
-          openEntry(node.dataset.path, node.dataset.dir === "true");
+          openEntry(path, isDir);
         }
+      });
+      node.addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+        const entry = state.entries.find((e) => e.path === path);
+        if (entry) openContextMenu(entry, event.clientX, event.clientY);
+      });
+      // Long-press (>=500ms, no move) opens the context menu on touch.
+      let pressTimer = null;
+      let pressX = 0;
+      let pressY = 0;
+      node.addEventListener("pointerdown", (event) => {
+        if (event.pointerType !== "touch") return;
+        pressX = event.clientX;
+        pressY = event.clientY;
+        pressTimer = window.setTimeout(() => {
+          pressTimer = null;
+          suppressClickUntil = Date.now() + 600;
+          const entry = state.entries.find((e) => e.path === path);
+          if (entry) openContextMenu(entry, pressX, pressY);
+        }, 500);
+      });
+      node.addEventListener("pointermove", (event) => {
+        if (pressTimer && (Math.abs(event.clientX - pressX) > 10 || Math.abs(event.clientY - pressY) > 10)) {
+          window.clearTimeout(pressTimer);
+          pressTimer = null;
+        }
+      });
+      const cancelPress = () => {
+        if (pressTimer) { window.clearTimeout(pressTimer); pressTimer = null; }
+      };
+      node.addEventListener("pointerup", cancelPress);
+      node.addEventListener("pointercancel", cancelPress);
+    });
+    $$(".entry-check", el.fileArea).forEach((box) => {
+      box.addEventListener("click", (event) => event.stopPropagation());
+      box.addEventListener("change", () => {
+        const node = box.closest(".file-row, .file-card");
+        setSelected(box.dataset.path, box.checked, node ? Number(node.dataset.index) : -1);
       });
     });
     $$("[data-act]", el.fileArea).forEach((btn) => {
@@ -531,6 +826,7 @@
         else if (btn.dataset.act === "delete") openDelete(path);
       });
     });
+    renderSelectionBar();
     updateStaleUI();
   }
 
@@ -547,18 +843,23 @@
   }
 
   async function navigate(path) {
+    const seq = ++listSeq;
     state.path = path || "/";
     state.searching = false;
     state.query = "";
+    state.pathBeforeSearch = null;
+    clearSelection();
     el.search.value = "";
     el.pageTitle.textContent = "Files";
     crumbsFor(state.path, false);
     skeleton();
     try {
       const data = await api(`/api/list?path=${encodeURIComponent(state.path)}`);
+      if (seq !== listSeq) return; // a newer navigation/search superseded us
       state.entries = data.entries || [];
       renderEntries();
     } catch (err) {
+      if (seq !== listSeq) return;
       if (isNetworkError(err)) {
         // Transport failure: KEEP the last known listing (flagged stale by
         // the monitor + banner). Never render the misleading empty-folder
@@ -606,30 +907,53 @@
     state.info.can_write = false;
     renderShell();
     if (state.info.read_requires_auth) showLockedState();
+    else renderEntries(); // write-gated buttons must disappear immediately
   }
 
   async function search(query) {
+    const seq = ++listSeq;
+    // Remember the folder we came from so clearing the search (or Esc)
+    // restores it instead of losing it (W6 fix). state.path itself is left
+    // untouched while searching.
+    if (!state.searching) state.pathBeforeSearch = state.path;
+    const previousEntries = state.entries;
     state.query = query;
     state.searching = true;
-    state.path = "/";
+    clearSelection();
     el.pageTitle.textContent = "Search";
-    crumbsFor("/", true);
+    crumbsFor(state.path, true);
     skeleton();
     try {
       const data = await api(`/api/search?q=${encodeURIComponent(query)}`);
+      if (seq !== listSeq) return; // stale result — a newer request owns the UI
       state.entries = data.results || [];
       renderEntries();
       el.folderName.textContent = "Search results";
       el.folderCount.textContent = `${data.count || 0} matches${data.truncated ? " (truncated)" : ""}`;
     } catch (err) {
+      if (seq !== listSeq) return;
       if (isNetworkError(err)) {
+        // Restore the previous listing (flagged stale) — never a stuck skeleton.
+        state.entries = previousEntries;
         if (state.entries.length) renderEntries();
         else showUnreachableEmpty();
         updateStaleUI();
         return;
       }
       if (err.status !== 401) toast(err.message, "error");
+      // Restore the previous entries so the skeleton never sticks.
+      state.entries = previousEntries;
+      renderEntries();
     }
+  }
+
+  function clearSearch() {
+    const target = state.pathBeforeSearch || state.path || "/";
+    state.pathBeforeSearch = null;
+    state.searching = false;
+    state.query = "";
+    el.search.value = "";
+    navigate(target);
   }
 
   function download(path) {
@@ -822,8 +1146,7 @@
       subtitle: `${formatBytes(entry.size)} · ${new Date(entry.modified_ms).toLocaleString()}`,
       body,
       preview: true,
-      actions: `${entry.previewable ? `<button class="btn" type="button" id="previewTextToggle" hidden>Show source</button>` : ""}
-        <button class="btn" type="button" data-close>Close</button>
+      actions: `<button class="btn" type="button" data-close>Close</button>
         <button class="btn btn-primary" type="button" id="previewDownload">${icon("i-download", "icon-sm")} Download</button>`,
     });
     $("#previewDownload", backdrop)?.addEventListener("click", () => download(entry.path));
@@ -1079,7 +1402,7 @@
       window.clearTimeout(el.search._timer);
       el.search._timer = window.setTimeout(() => {
         if (!q) {
-          if (state.searching) navigate(state.path);
+          if (state.searching) clearSearch();
           return;
         }
         search(q);
@@ -1087,11 +1410,36 @@
     });
     el.search.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
-        el.search.value = "";
         el.search.blur();
-        if (state.searching) navigate(state.path);
+        if (state.searching) clearSearch();
+        else el.search.value = "";
       }
     });
+
+    // Sort controls (Seat A shells; guarded until the HTML lands).
+    updateSortUI();
+    el.sortSelect?.addEventListener("change", () => {
+      state.sort.key = el.sortSelect.value;
+      saveSort();
+      renderEntries();
+    });
+    el.sortDir?.addEventListener("click", () => {
+      state.sort.dir = state.sort.dir === 1 ? -1 : 1;
+      saveSort();
+      updateSortUI();
+      renderEntries();
+    });
+    el.refreshFiles?.addEventListener("click", () => refresh());
+
+    // Context menu: close on outside click / Esc / scroll / resize.
+    document.addEventListener("mousedown", (event) => {
+      if (el.contextMenu && !el.contextMenu.hidden && !event.target.closest("#contextMenu")) {
+        closeContextMenu();
+      }
+    });
+    window.addEventListener("scroll", closeContextMenu, true);
+    window.addEventListener("resize", closeContextMenu);
+    window.addEventListener("blur", closeContextMenu);
 
     let dragDepth = 0;
     window.addEventListener("dragenter", (event) => {
@@ -1116,6 +1464,7 @@
 
     window.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
+        if (el.contextMenu && !el.contextMenu.hidden) { closeContextMenu(); return; }
         if (el.modalRoot.firstChild) closeModal();
         else setNav(false);
         return;
@@ -1129,6 +1478,29 @@
       } else if (event.key.toLowerCase() === "u" && state.info?.can_write) {
         event.preventDefault();
         el.filePicker.click();
+      }
+      // Roving row focus + focused-entry actions (W6). Only in the files
+      // view and with no modal open.
+      if (state.activeView !== "files" || el.modalRoot.firstChild) return;
+      const nodes = entryNodes();
+      if (!nodes.length) return;
+      const current = nodes.indexOf(document.activeElement);
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        const delta = event.key === "ArrowDown" ? 1 : -1;
+        focusEntryAt(current < 0 ? (delta > 0 ? 0 : nodes.length - 1) : current + delta);
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        focusEntryAt(0);
+      } else if (event.key === "End") {
+        event.preventDefault();
+        focusEntryAt(nodes.length - 1);
+      } else if (event.key === "F2") {
+        const entry = focusedEntry();
+        if (entry && state.info?.can_write) { event.preventDefault(); openRename(entry.path); }
+      } else if (event.key === "Delete") {
+        const entry = focusedEntry();
+        if (entry && state.info?.can_write) { event.preventDefault(); openDelete(entry.path); }
       }
     });
   }
