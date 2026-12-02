@@ -48,7 +48,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.aegislan.app.ui.theme.Amber
 import com.aegislan.app.ui.theme.Cyan
 import com.aegislan.app.ui.theme.IconNeutral
@@ -156,10 +155,11 @@ fun ModePill(label: String, tone: Color, modifier: Modifier = Modifier) {
         Spacer(Modifier.width(6.dp))
         Text(
             label,
+            // A11y (W9-C): was hard-coded 10sp/0.4sp micro-type; use the
+            // 11sp labelSmall token (its own letter-spacing comes with it).
+            style = MaterialTheme.typography.labelSmall,
             color = tone,
-            fontSize = 10.sp,
             fontWeight = FontWeight.SemiBold,
-            letterSpacing = 0.4.sp,
             maxLines = 1,
         )
     }

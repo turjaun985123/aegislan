@@ -56,6 +56,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -249,6 +252,8 @@ fun ConnectScreen(
                     Row(
                         Modifier
                             .fillMaxWidth()
+                            // A11y (W9-C): announce informational notices.
+                            .semantics { liveRegion = LiveRegionMode.Polite }
                             .background(Teal.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
                             .border(1.dp, Teal.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
                             .padding(horizontal = 12.dp, vertical = 9.dp),
@@ -273,6 +278,9 @@ fun ConnectScreen(
                     Row(
                         Modifier
                             .fillMaxWidth()
+                            // A11y (W9-C): auth/pairing errors interrupt —
+                            // the user must hear why pairing failed.
+                            .semantics { liveRegion = LiveRegionMode.Assertive }
                             .background(Rose.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
                             .border(1.dp, Rose.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
                             .padding(horizontal = 12.dp, vertical = 9.dp),

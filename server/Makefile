@@ -24,7 +24,7 @@ CXXFLAGS += -pipe -Wall -Wextra -Wpedantic -Wshadow -Wformat=2 \
 LDFLAGS  += -pthread
 HARDEN_LDFLAGS := -Wl,-z,relro,-z,now,-z,noexecstack -Wl,--as-needed -pie
 
-.PHONY: all release debug sanitize test integration clean run help
+.PHONY: all release debug sanitize sanitize-test test integration clean run help
 
 all: $(BIN)
 
@@ -42,6 +42,18 @@ sanitize: CXXFLAGS := -std=c++23 -O1 -g -pipe -Wall -Wextra -Wpedantic \
                       -fsanitize=address,undefined -fno-omit-frame-pointer
 sanitize: LDFLAGS += -fsanitize=address,undefined
 sanitize: clean $(BIN)
+
+# Sanitized build of everything the test suite exercises: the server binary
+# (same $(BIN) path as `sanitize`, so a following `make integration` reuses
+# it) plus both unit-test binaries, all with the same ASan+UBSan flags as
+# `sanitize`. Target-specific flags propagate to all prerequisites
+# ($(OBJS), $(TEST_BIN) and $(AUTH_TEST_BIN)), mirroring `sanitize`.
+# Build only — CI runs the binaries itself so it can set
+# ASAN_OPTIONS/UBSAN_OPTIONS for the run steps.
+sanitize-test: CXXFLAGS := -std=c++23 -O1 -g -pipe -Wall -Wextra -Wpedantic \
+                      -fsanitize=address,undefined -fno-omit-frame-pointer
+sanitize-test: LDFLAGS += -fsanitize=address,undefined
+sanitize-test: clean $(BIN) $(TEST_BIN) $(AUTH_TEST_BIN)
 
 $(BIN): $(OBJS)
 	$(CXX) $(OBJS) -o $@ $(LDFLAGS) $(HARDEN_LDFLAGS)
@@ -91,6 +103,7 @@ help:
 	@printf '  make release    LTO + FORTIFY_SOURCE=3 hardened release build\n'
 	@printf '  make debug      unoptimised build with debug symbols\n'
 	@printf '  make sanitize   AddressSanitizer + UBSan build\n'
+	@printf '  make sanitize-test  ASan + UBSan build of server and unit tests\n'
 	@printf '  make test       compile and run the unit tests\n' \
 		'  make integration  run the end-to-end HTTP probe\n'
 	@printf '  make clean      remove build artifacts\n'

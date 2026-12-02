@@ -110,6 +110,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -425,7 +431,10 @@ private fun ConnectionBanner(
     val isError = connection == ConnectionState.SERVER_UNAVAILABLE ||
         connection == ConnectionState.NETWORK_UNAVAILABLE
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        // A11y (W9-C): connection changes are announced by TalkBack.
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { liveRegion = LiveRegionMode.Polite },
         color = if (isError) {
             MaterialTheme.colorScheme.errorContainer
         } else {
@@ -651,7 +660,12 @@ private fun FilesTab(
             OutlinedTextField(
                 value = query,
                 onValueChange = onQueryChange,
-                modifier = Modifier.weight(1f),
+                // A11y (W9-C): the field only had a placeholder, which is not
+                // an accessible label; name it without changing the visuals
+                // (a `label =` slot would add a floating label).
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics { contentDescription = "Search files" },
                 placeholder = { Text("Search this vault") },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
@@ -698,6 +712,13 @@ private fun FilesTab(
             Box {
                 Surface(
                     onClick = { sortMenuOpen = true },
+                    // A11y (W9-C): the sort glyph has no description and the
+                    // visible label is just "Name ↑"; give the trigger a
+                    // full accessible name.
+                    modifier = Modifier.semantics {
+                        contentDescription =
+                            "Sort files by $sortKey, ${if (sortAsc) "ascending" else "descending"}"
+                    },
                     shape = RoundedCornerShape(99.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                 ) {
@@ -931,7 +952,12 @@ private fun Breadcrumbs(path: String, onNavigate: (String) -> Unit) {
                 .clip(RoundedCornerShape(9.dp))
                 .clickable { onNavigate("/") }
                 .heightIn(min = 48.dp)
-                .padding(horizontal = 10.dp, vertical = 5.dp),
+                .padding(horizontal = 10.dp, vertical = 5.dp)
+                // A11y (W9-C): read the crumb as one named button.
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "Folder Vault"
+                    role = Role.Button
+                },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -963,7 +989,12 @@ private fun Breadcrumbs(path: String, onNavigate: (String) -> Unit) {
                     .clip(RoundedCornerShape(8.dp))
                     .clickable { onNavigate(target) }
                     .heightIn(min = 48.dp)
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                    // A11y (W9-C): read the crumb as one named button.
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = "Folder $segment"
+                        role = Role.Button
+                    },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -1050,7 +1081,22 @@ private fun UploadsCard(uploads: List<UploadProgress>, onClearFinished: () -> Un
             }
         }
         uploads.takeLast(4).forEach { upload ->
-            Column(Modifier.padding(top = 6.dp)) {
+            // A11y (W9-C): one spoken summary per transfer instead of a
+            // bare name + percent + progress bar (the bar has no label).
+            Column(
+                Modifier
+                    .padding(top = 6.dp)
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = when {
+                            upload.error != null ->
+                                "Uploading ${upload.name}, failed"
+                            upload.done -> "Uploading ${upload.name}, complete"
+                            else ->
+                                "Uploading ${upload.name}, " +
+                                    "${(upload.progress * 100).toInt()} percent"
+                        }
+                    },
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         upload.name,
@@ -1126,7 +1172,24 @@ private fun DownloadRow(
         DownloadStatus.RUNNING -> Teal
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
+    // A11y (W9-C): spoken summary for the name/status/progress part of the
+    // row. Only that part is merged — merging the whole row would swallow
+    // the Cancel/Retry/Open/Share buttons below into a single node.
+    val progressDescription = when (item.status) {
+        DownloadStatus.QUEUED -> "Downloading ${item.name}, queued"
+        DownloadStatus.RUNNING -> item.progress?.let {
+            "Downloading ${item.name}, ${(it * 100).toInt()} percent"
+        } ?: "Downloading ${item.name}, in progress"
+        DownloadStatus.DONE -> "Downloaded ${item.name}, saved"
+        DownloadStatus.FAILED -> "Downloading ${item.name}, failed"
+        DownloadStatus.CANCELLED -> "Downloading ${item.name}, cancelled"
+    }
     Column {
+        Column(
+            Modifier.semantics(mergeDescendants = true) {
+                contentDescription = progressDescription
+            },
+        ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 item.name,
@@ -1175,6 +1238,7 @@ private fun DownloadRow(
                     trackColor = MaterialTheme.colorScheme.surfaceVariant,
                 )
             }
+        }
         }
         when (item.status) {
             DownloadStatus.QUEUED, DownloadStatus.RUNNING -> Row(
@@ -1741,8 +1805,9 @@ private fun LogRow(entry: LogEntry) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     entry.method.ifBlank { "EVENT" },
+                    // A11y (W9-C): was hard-coded 10.5sp; use the 11sp token.
+                    style = MaterialTheme.typography.labelSmall,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 10.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = tone,
                 )
@@ -1782,8 +1847,11 @@ private fun LogRow(entry: LogEntry) {
         Spacer(Modifier.width(8.dp))
         Text(
             formatClock(entry.timestamp),
+            // A11y (W9-C): was hard-coded 10sp; use the 11sp token. The
+            // detail line below it (category · IP · status · latency) was
+            // already bodySmall, so no change was needed there.
+            style = MaterialTheme.typography.labelSmall,
             fontFamily = FontFamily.Monospace,
-            fontSize = 10.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }

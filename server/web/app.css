@@ -619,8 +619,13 @@ img { max-width: 100%; }
 .sort-select:hover { border-color: var(--border-strong); }
 #sortDir.is-desc .icon { transform: rotate(180deg); }
 
-/* Selection action bar (Seat B renders it under the toolbar when needed). */
+/* Selection action bar: sticky under the toolbar so bulk actions stay
+   reachable while scrolling a long selection. Opaque surface + shadow so
+   rows pass cleanly underneath it. */
 .selection-bar {
+  position: sticky;
+  top: var(--sp-2);
+  z-index: 25;
   display: flex;
   align-items: center;
   gap: var(--sp-2);
@@ -628,10 +633,11 @@ img { max-width: 100%; }
   margin: 0 0 12px;
   padding: 8px 12px;
   border: 1px solid var(--accent);
-  border-radius: var(--r-md);
-  background: var(--accent-tint);
+  border-radius: var(--r-lg);
+  background: var(--surface-solid);
+  box-shadow: var(--e-1);
 }
-.selection-bar .btn { min-height: 40px; background: var(--surface); }
+.selection-bar .btn { min-height: 40px; background: var(--surface-2); }
 .selection-bar .btn-danger { background: var(--danger-tint); }
 .selection-count { font-size: var(--fs-body-sm); font-weight: 600; color: var(--text); margin-right: auto; }
 .segmented {
@@ -699,6 +705,12 @@ img { max-width: 100%; }
   cursor: pointer;
   flex: none;
 }
+.entry-check:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+
+/* Large-directory windowing: the Show-more button is a plain .btn; only
+   layout differs (centred under the list, full-width row in the grid). */
+.show-more { margin: var(--sp-3) auto var(--sp-1); align-self: center; }
+.file-area.is-grid .show-more { grid-column: 1 / -1; justify-self: center; margin: var(--sp-1) auto; }
 
 .file-icon {
   display: grid;
@@ -1094,6 +1106,18 @@ img { max-width: 100%; }
 .skeleton-lines .skeleton:last-child { width: 38%; height: 8px; }
 
 /* ---------- Icons / misc ---------- */
+/* Visually hidden but available to assistive tech (live regions, labels). */
+.sr-only {
+  position: absolute;
+  width: 1px; height: 1px;
+  padding: 0; margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
 .icon { width: 18px; height: 18px; display: inline-block; vertical-align: middle; flex: none; }
 .icon-sm { width: 15px; height: 15px; }
 .icon-xs { width: 12px; height: 12px; }

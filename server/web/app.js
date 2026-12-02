@@ -32,7 +32,12 @@
     activeView: "files",
     uploading: 0,
     connection: "checking",
+    renderLimit: 400,
   };
+
+  // Large-directory windowing: renderEntries() only materialises the first
+  // state.renderLimit entries; the rest are revealed a page at a time.
+  const RENDER_PAGE = 400;
 
   // Monotonic token for list/search requests: a response whose token is no
   // longer current is stale and must never overwrite newer state.
@@ -180,6 +185,25 @@
     }, 3200);
   }
 
+  /* Screen-reader announcements (W9): a visually-hidden live region,
+     created lazily (index.html is not ours to edit). Toasts already have
+     their own aria-live container; this one carries navigation and
+     connection changes that are not toasts. */
+  let srStatusEl = null;
+  function announce(message) {
+    if (!srStatusEl) {
+      srStatusEl = document.createElement("div");
+      srStatusEl.id = "srStatus";
+      srStatusEl.className = "sr-only";
+      srStatusEl.setAttribute("role", "status");
+      srStatusEl.setAttribute("aria-live", "polite");
+      document.body.appendChild(srStatusEl);
+    }
+    // Clear first so a repeated identical message is announced again.
+    srStatusEl.textContent = "";
+    window.setTimeout(() => { srStatusEl.textContent = message; }, 40);
+  }
+
   class ApiError extends Error {
     constructor(status, code, message) {
       super(message || "Request failed");
@@ -212,8 +236,14 @@
     renderConnection();
   }
 
+  let lastAnnouncedConn = null;
   function renderConnection() {
     const conn = state.connection;
+    // W9: announce connection transitions to the sr live region. This only
+    // observes the state the W5 monitor already computed — no logic change.
+    if (conn === "offline" && lastAnnouncedConn !== "offline") announce("Server unreachable");
+    else if (conn === "online" && lastAnnouncedConn === "offline") announce("Reconnected");
+    if (conn !== "checking") lastAnnouncedConn = conn;
     const label = conn === "online" ? "Connected"
       : conn === "checking" ? "Checking connection…" : "Server unreachable";
     if (el.connectionLabel) el.connectionLabel.textContent = label;
@@ -377,6 +407,7 @@
     state.view = view;
     localStorage.setItem("aegislan.view", view);
     el.viewButtons.forEach((b) => b.classList.toggle("is-active", b.dataset.viewmode === view));
+    state.renderLimit = RENDER_PAGE;
     renderEntries();
   }
 
@@ -511,6 +542,7 @@
     if (el.sortDir) {
       const label = state.sort.dir === 1 ? "Ascending — click for descending" : "Descending — click for ascending";
       el.sortDir.setAttribute("aria-label", label);
+      el.sortDir.setAttribute("aria-pressed", String(state.sort.dir === -1));
       el.sortDir.title = label;
       el.sortDir.dataset.dir = String(state.sort.dir);
       el.sortDir.classList.toggle("is-desc", state.sort.dir === -1);
@@ -610,6 +642,8 @@
       menu = document.createElement("div");
       menu.id = "contextMenu";
       menu.className = "context-menu";
+      menu.setAttribute("role", "menu");
+      menu.setAttribute("aria-label", "File actions");
       menu.hidden = true;
       document.body.appendChild(menu);
     }
@@ -631,8 +665,10 @@
       ...(canWrite ? [{ act: "rename", label: "Rename" }] : []),
       ...(canWrite ? [{ act: "delete", label: "Delete", danger: true }] : []),
     ];
-    menu.innerHTML = items.map((item) => `<button class="context-menu-item${item.danger ? " danger" : ""}" type="button" data-menu-act="${item.act}">${esc(item.label)}</button>`).join("");
+    menu.innerHTML = items.map((item) => `<button class="context-menu-item${item.danger ? " danger" : ""}" type="button" role="menuitem" data-menu-act="${item.act}">${esc(item.label)}</button>`).join("");
     menu.hidden = false;
+    // Menus take focus on open so keyboard users land on the first item.
+    menu.querySelector("[data-menu-act]")?.focus();
     // Position at the cursor, clamped to the viewport.
     const rect = menu.getBoundingClientRect();
     menu.style.left = `${Math.max(4, Math.min(x, window.innerWidth - rect.width - 8))}px`;
@@ -680,10 +716,10 @@
     const thumb = kind === "image"
       ? `<img loading="lazy" src="/api/file?path=${encodeURIComponent(entry.path)}" alt="" decoding="async">`
       : `<span class="file-icon kind-${esc(kind)}">${icon(icons[kind] || "i-file")}</span>`;
-    const downloadBtn = entry.is_dir ? "" : `<button class="icon-btn" type="button" data-act="download" data-path="${esc(entry.path)}" title="Download" aria-label="Download">${icon("i-download", "icon-sm")}</button>`;
+    const downloadBtn = entry.is_dir ? "" : `<button class="icon-btn" type="button" data-act="download" data-path="${esc(entry.path)}" title="Download" aria-label="Download ${esc(entry.name)}">${icon("i-download", "icon-sm")}</button>`;
     const writeBtns = state.info?.can_write ? `
-        <button class="icon-btn" type="button" data-act="rename" data-path="${esc(entry.path)}" title="Rename" aria-label="Rename">${icon("i-edit", "icon-sm")}</button>
-        <button class="icon-btn danger" type="button" data-act="delete" data-path="${esc(entry.path)}" title="Delete" aria-label="Delete">${icon("i-trash", "icon-sm")}</button>` : "";
+        <button class="icon-btn" type="button" data-act="rename" data-path="${esc(entry.path)}" title="Rename" aria-label="Rename ${esc(entry.name)}">${icon("i-edit", "icon-sm")}</button>
+        <button class="icon-btn danger" type="button" data-act="delete" data-path="${esc(entry.path)}" title="Delete" aria-label="Delete ${esc(entry.name)}">${icon("i-trash", "icon-sm")}</button>` : "";
     const actions = (downloadBtn || writeBtns) ? `<div class="card-actions">${downloadBtn}${writeBtns}</div>` : "";
     const checked = state.selected.has(entry.path);
     return `<div class="file-card${checked ? " is-selected" : ""}" role="button" tabindex="0" data-path="${esc(entry.path)}" data-dir="${entry.is_dir}" data-kind="${esc(kind)}" data-index="${index}">
@@ -702,7 +738,14 @@
   }
 
   function focusEntryAt(index) {
-    const nodes = entryNodes();
+    let nodes = entryNodes();
+    // Keyboard target beyond the rendered window: expand the window a page
+    // at a time until the target exists, then focus it.
+    while (nodes.length > 0 && index >= nodes.length && state.entries.length > nodes.length) {
+      state.renderLimit += RENDER_PAGE;
+      renderEntries();
+      nodes = entryNodes();
+    }
     if (!nodes.length) return;
     const clamped = Math.max(0, Math.min(index, nodes.length - 1));
     nodes[clamped].focus();
@@ -721,7 +764,27 @@
     state.selected.forEach((p) => { if (!visible.has(p)) state.selected.delete(p); });
     const showEmpty = entries.length === 0;
     el.fileArea.classList.toggle("is-grid", state.view === "grid");
-    el.fileArea.innerHTML = entries.map((e, i) => state.view === "grid" ? entryCard(e, i) : entryRow(e, i)).join("");
+    // DOM windowing only: sorting/selection above operate on the full set.
+    const windowEntries = entries.slice(0, state.renderLimit);
+    el.fileArea.innerHTML = windowEntries.map((e, i) => state.view === "grid" ? entryCard(e, i) : entryRow(e, i)).join("");
+    if (entries.length > windowEntries.length) {
+      const remaining = entries.length - windowEntries.length;
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "btn show-more";
+      more.textContent = `Show more (${remaining} remaining)`;
+      more.addEventListener("click", () => {
+        const firstNew = windowEntries.length;
+        state.renderLimit += RENDER_PAGE;
+        renderEntries();
+        // Keep focus usable: the next Show-more if there is one, else the
+        // first newly revealed entry.
+        const next = $(".show-more", el.fileArea);
+        if (next) next.focus();
+        else focusEntryAt(firstNew);
+      });
+      el.fileArea.appendChild(more);
+    }
     el.emptyState.hidden = !showEmpty;
     el.fileArea.hidden = showEmpty;
     if (showEmpty) {
@@ -848,6 +911,7 @@
     state.searching = false;
     state.query = "";
     state.pathBeforeSearch = null;
+    state.renderLimit = RENDER_PAGE;
     clearSelection();
     el.search.value = "";
     el.pageTitle.textContent = "Files";
@@ -858,6 +922,8 @@
       if (seq !== listSeq) return; // a newer navigation/search superseded us
       state.entries = data.entries || [];
       renderEntries();
+      const folderLabel = state.path === "/" ? (state.info?.root_name || "Vault") : baseName(state.path);
+      announce(`Folder ${folderLabel}, ${state.entries.length} ${state.entries.length === 1 ? "item" : "items"}`);
     } catch (err) {
       if (seq !== listSeq) return;
       if (isNetworkError(err)) {
@@ -919,6 +985,7 @@
     const previousEntries = state.entries;
     state.query = query;
     state.searching = true;
+    state.renderLimit = RENDER_PAGE;
     clearSelection();
     el.pageTitle.textContent = "Search";
     crumbsFor(state.path, true);
@@ -966,11 +1033,26 @@
     a.remove();
   }
 
+  /* Modal focus management (W9): trap Tab inside the open dialog and
+     return focus to the element that invoked it on close. Esc-to-close is
+     handled by the global keydown in bind() (verified: it runs before the
+     typing guard and closes el.modalRoot's child). */
+  let modalReturnFocus = null;
+
+  function modalFocusable(backdrop) {
+    return $$("a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex='-1'])", backdrop)
+      .filter((node) => node.getClientRects().length > 0);
+  }
+
   function modal({ title, subtitle = "", body = "", actions = "", wide = false, preview = false, onMount }) {
+    // Capture the invoker before closeModal() can restore/move focus.
+    const invoker = document.activeElement;
     closeModal();
+    modalReturnFocus = invoker && invoker !== document.body && !el.modalRoot.contains(invoker)
+      ? invoker : null;
     const backdrop = document.createElement("div");
     backdrop.className = "modal-backdrop";
-    backdrop.innerHTML = `<div class="modal${wide ? " is-wide" : ""}${preview ? " is-preview" : ""}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+    backdrop.innerHTML = `<div class="modal${wide ? " is-wide" : ""}${preview ? " is-preview" : ""}" role="dialog" aria-modal="true" aria-label="${esc(title)}" tabindex="-1">
       <div class="modal-head">
         <div class="modal-title-wrap">
           <h2 class="modal-title">${esc(title)}</h2>
@@ -985,15 +1067,39 @@
     backdrop.addEventListener("mousedown", (event) => {
       if (event.target === backdrop) closeModal();
     });
+    backdrop.addEventListener("keydown", (event) => {
+      if (event.key !== "Tab") return;
+      const focusables = modalFocusable(backdrop);
+      const dialog = $(".modal", backdrop);
+      if (!focusables.length) { event.preventDefault(); dialog?.focus(); return; }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (!backdrop.contains(document.activeElement)) {
+        event.preventDefault();
+        first.focus();
+      } else if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    });
     $$("[data-close]", backdrop).forEach((b) => b.addEventListener("click", closeModal));
     if (onMount) onMount(backdrop);
     const focusable = backdrop.querySelector("input, button:not([data-close]), textarea");
     if (focusable) focusable.focus();
+    else $(".modal", backdrop)?.focus();
     return backdrop;
   }
 
   function closeModal() {
     el.modalRoot.innerHTML = "";
+    if (modalReturnFocus) {
+      const target = modalReturnFocus;
+      modalReturnFocus = null;
+      if (document.contains(target) && typeof target.focus === "function") target.focus();
+    }
   }
 
   function openAuth() {
@@ -1421,12 +1527,14 @@
     el.sortSelect?.addEventListener("change", () => {
       state.sort.key = el.sortSelect.value;
       saveSort();
+      state.renderLimit = RENDER_PAGE;
       renderEntries();
     });
     el.sortDir?.addEventListener("click", () => {
       state.sort.dir = state.sort.dir === 1 ? -1 : 1;
       saveSort();
       updateSortUI();
+      state.renderLimit = RENDER_PAGE;
       renderEntries();
     });
     el.refreshFiles?.addEventListener("click", () => refresh());

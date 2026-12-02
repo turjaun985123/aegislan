@@ -54,6 +54,36 @@ jobs:
             dist/aegislan-linux-x86_64.sha256
           if-no-files-found: error
 
+  sanitize:
+    name: Server (sanitizers)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-14
+          g++-14 --version
+          python3 --version
+
+      - name: Build with ASan + UBSan (server + unit tests)
+        run: make -C server sanitize-test CXX=g++-14
+
+      - name: Unit tests under sanitizers
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          server/build/aegislan_tests
+          server/build/test_auth
+
+      - name: Integration probe under sanitizers
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: make -C server integration
+
   android:
     name: Android (Kotlin/Compose)
     runs-on: ubuntu-24.04
