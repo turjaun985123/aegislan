@@ -134,7 +134,8 @@ void test_mime() {
     CHECK(SafeVfs::mime_type_for_name("router.cpp") == "text/plain; charset=utf-8");
     CHECK(SafeVfs::mime_type_for_name("archive.unknownext") == "application/octet-stream");
     CHECK(SafeVfs::is_previewable_mime("text/plain; charset=utf-8"));
-    CHECK(!SafeVfs::is_previewable_mime("image/png"));
+    CHECK(SafeVfs::is_previewable_mime("image/png"));
+    CHECK(!SafeVfs::is_previewable_mime("application/octet-stream"));
 }
 
 void test_vfs() {
