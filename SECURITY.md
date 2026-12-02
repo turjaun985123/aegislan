@@ -61,7 +61,7 @@ Uploads are streamed to a random `O_EXCL | O_NOFOLLOW` staging file in the desti
 - Header names are lowercased; duplicate/ambiguous framing is rejected.
 - `Host` must match a bound interface address, `localhost`, the machine hostname, or an explicit `--allow-host` value. Otherwise the server returns `421 Misdirected Request`.
 - State-changing requests require `X-AegisLAN: 1`; browser requests also pass an Origin / `Sec-Fetch-Site` same-origin check.
-- The server sets a strict CSP without `unsafe-inline` for scripts or styles, plus `nosniff`, frame denial, referrer policy and a restrictive permissions policy.
+- The server sets a strict CSP without `unsafe-inline` for scripts or styles, plus `nosniff`, same-origin-only framing, referrer policy and a restrictive permissions policy.
 - HTML, SVG and JavaScript files are served as attachments, not rendered in the vault origin.
 - Range requests are single-range only; invalid ranges return `416`.
 - Session tokens are 256-bit random values compared in constant time; the cookie is `HttpOnly` and `SameSite=Strict`.

@@ -238,4 +238,4 @@ Common `code` values: `BAD_PIN`, `UNAUTHORIZED`, `CSRF_BLOCKED`, `BAD_HOST`, `RA
 
 ## Security headers
 
-API and asset responses include a strict Content-Security-Policy for the web UI, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a restrictive `Permissions-Policy`. API JSON is `Cache-Control: no-store`. File downloads are `private, max-age=0, must-revalidate`.
+API and asset responses include a strict Content-Security-Policy for the web UI, `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: no-referrer`, and a restrictive `Permissions-Policy`. API JSON is `Cache-Control: no-store`. File downloads are `private, max-age=0, must-revalidate`.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # AegisLAN one-command installer for Linux x86_64.
 #
-#   curl -fsSL https://raw.githubusercontent.com/turjaun985123/aegislan/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/turjaun985123/aegislan/refs/heads/main/install.sh | bash
 #
 # Environment overrides:
 #   AEGISLAN_VERSION       Release tag to install (default: latest)

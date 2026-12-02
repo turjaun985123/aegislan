@@ -62,7 +62,7 @@ The Android app pairs over the same Wi-Fi, stores its session token in the Andro
 Install the latest AegisLAN server on any Linux x86_64 machine:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/turjaun985123/aegislan/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/turjaun985123/aegislan/refs/heads/main/install.sh | bash
 ```
 
 The installer downloads the latest release, verifies its SHA-256 checksum, and places the `aegislan` binary in `~/.local/bin`. Then serve any folder:
@@ -76,7 +76,7 @@ Pin a version or choose another destination with environment variables:
 
 ```bash
 AEGISLAN_VERSION=v1.0.0 AEGISLAN_INSTALL_DIR=/usr/local/bin \
-  bash -c "$(curl -fsSL https://raw.githubusercontent.com/turjaun985123/aegislan/main/install.sh)"
+  bash -c "$(curl -fsSL https://raw.githubusercontent.com/turjaun985123/aegislan/refs/heads/main/install.sh)"
 ```
 
 ### Manual install
@@ -151,7 +151,7 @@ AegisLAN is built to be **safe by construction**, not by claiming Rust-equivalen
 - **Atomic writes:** uploads go to a random staging file in the destination directory and are committed with `renameat`. A failed or truncated upload leaves no visible file.
 - **CSRF and Host checks:** state-changing requests require `X-AegisLAN: 1` plus a valid session (when the mode requires it). Unknown `Host` headers get `421`.
 - **Rate limiting:** per-IP token bucket on requests and PIN attempts; failed PINs return `429` with `Retry-After`.
-- **Browser hardening:** strict CSP (`script-src 'self'; style-src 'self'`), `X-Content-Type-Options: nosniff`, frame denial, no inline handlers, no third-party assets.
+- **Browser hardening:** strict CSP (`script-src 'self'; style-src 'self'`), `X-Content-Type-Options: nosniff`, same-origin framing only, no inline handlers, no third-party assets.
 - **Active-content handling:** HTML/SVG/JS files are served as attachments with `Content-Disposition`, so a malicious file cannot execute in the vault origin.
 - **Audit trail:** security events (auth failures, traversal attempts, CSRF blocks, uploads, deletes) are kept in a bounded in-memory ring and shown in the UI.
 
