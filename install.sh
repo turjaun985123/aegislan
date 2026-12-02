@@ -79,10 +79,12 @@ fi
 ok "SHA-256 verified"
 
 tar -xzf "${WORK}/${ASSET}" -C "$WORK"
-[[ -f "${WORK}/${BINARY}" ]] || die "release archive did not contain ${BINARY}"
+EXTRACTED="${WORK}/aegislan-linux-x86_64"
+[[ -f "$EXTRACTED" ]] || EXTRACTED="${WORK}/${BINARY}"
+[[ -f "$EXTRACTED" ]] || die "release archive did not contain the aegislan binary"
 
 mkdir -p "$INSTALL_DIR"
-install -m 0755 "${WORK}/${BINARY}" "${INSTALL_DIR}/${BINARY}.new"
+install -m 0755 "$EXTRACTED" "${INSTALL_DIR}/${BINARY}.new"
 mv -f "${INSTALL_DIR}/${BINARY}.new" "${INSTALL_DIR}/${BINARY}"
 ok "Installed ${BOLD}${INSTALL_DIR}/${BINARY}${RESET}"
 
