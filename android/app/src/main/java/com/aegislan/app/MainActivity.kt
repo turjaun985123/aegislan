@@ -76,7 +76,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         intent.getIntExtra(OpenTabRequest.EXTRA_TAB, -1).takeIf { it >= 0 }
-            .let { OpenTabRequest.request(it) }
+            ?.let { OpenTabRequest.request(it) }
     }
 }
 
