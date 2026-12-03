@@ -8,6 +8,12 @@ name: Rust vs C++ benchmark (branch)
 # Same job / same runner is the fairness guarantee.
 
 on:
+  # workflow_dispatch only works for workflows on the default branch, so
+  # on this branch the benchmark is triggered by pushing the dedicated
+  # trigger file (and can be re-run any time by touching it again).
+  push:
+    branches: [rust-server]
+    paths: ["server-rs/bench/.run-benchmark"]
   workflow_dispatch:
 
 permissions:
