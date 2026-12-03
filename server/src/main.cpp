@@ -532,6 +532,11 @@ int main(int argc, char** argv) {
         std::cout << '\n'
                   << "  " << paint.green("●") << ' ' << paint.white("Ready")
                   << paint.dim("  ·  press Ctrl+C to stop") << "\n\n";
+        // The startup card carries the run's only PIN display: push it out
+        // now, even when stdout is a pipe (block-buffered), so the user —
+        // and anything supervising the process — sees the PIN immediately
+        // instead of after the buffer happens to fill.
+        std::cout << std::flush;
     } else if (cfg.quiet) {
         std::cout << server.router().primary_url() << '\n' << std::flush;
     } else {

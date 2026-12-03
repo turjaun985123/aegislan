@@ -23,6 +23,7 @@
 #include "config.hpp"
 #include "safe_types.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -329,6 +330,48 @@ void test_pairing_concurrent_redemption() {
     CHECK(mgr.validate_token(winning_token));
 }
 
+void test_pin_stable_for_whole_run() {
+    // One PIN per run (user field correction, 2026-12-03): the server
+    // auto-generates a PIN and it must stay the same until the server is
+    // switched off. The PIN is minted exactly once, in the constructor;
+    // everything that happens while the server runs — session issuance,
+    // pairing-ticket mints and redemptions (the terminal QR reprint
+    // re-mints a TICKET every 240 s, never the PIN) — must leave pin()
+    // and PIN authentication untouched.
+    AuthManager mgr(SecurityMode::Balanced, std::nullopt);
+    CHECK(mgr.entropy_ok());
+    const std::string boot_pin = mgr.pin();
+    CHECK(boot_pin.size() == 6U);
+    CHECK(std::all_of(boot_pin.begin(), boot_pin.end(),
+                      [](char c) { return c >= '0' && c <= '9'; }));
+
+    auto first = mgr.authenticate("192.0.2.30", boot_pin);
+    CHECK(first.ok);
+    CHECK(mgr.pin() == boot_pin);
+
+    // Five ticket mints (past the 4-live cap, so eviction runs too) and a
+    // redemption — the full machinery of several QR reprint cycles.
+    std::optional<std::string> last_ticket;
+    for (int i = 0; i < 5; ++i) {
+        last_ticket = mgr.mint_pairing_ticket();
+        CHECK(last_ticket.has_value());
+        CHECK(mgr.pin() == boot_pin);
+    }
+    auto redeemed = mgr.redeem_pairing_ticket("192.0.2.31", *last_ticket);
+    CHECK(redeemed.ok);
+    CHECK(mgr.pin() == boot_pin);
+
+    // The boot PIN still authenticates at the end of the run, and a wrong
+    // PIN is still rejected.
+    auto last = mgr.authenticate("192.0.2.32", boot_pin);
+    CHECK(last.ok);
+    const std::string wrong = (boot_pin == "000000") ? "111111" : "000000";
+    auto bad = mgr.authenticate("192.0.2.33", wrong);
+    CHECK(!bad.ok);
+    CHECK(!bad.rate_limited);
+    CHECK(mgr.pin() == boot_pin);
+}
+
 }  // namespace
 
 int main() {
@@ -341,6 +384,7 @@ int main() {
     test_pairing_basic();
     test_pairing_eviction();
     test_pairing_concurrent_redemption();
+    test_pin_stable_for_whole_run();
 
     if (g_failures == 0) {
         std::cout << "aegislan auth tests: " << g_checks << " checks passed\n";
