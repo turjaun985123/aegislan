@@ -131,6 +131,34 @@ class DarkThemeContrastTest {
                 "breaking LocalContentColor so bare text renders BLACK in dark mode.",
             source.contains("containerColor = Color.Transparent"),
         )
+        // Positive form: the Scaffold must own the theme background, so
+        // the primary/name/heading texts the user photographed black —
+        // the server name in the plate, every file & folder name,
+        // the Downloads/Activity/Settings headings — resolve through
+        // LocalContentColor to onBackground, whose contrast against
+        // background AND surface is asserted in layer 1 above.
+        assertTrue(
+            "VaultScreen Scaffold must set containerColor = MaterialTheme.colorScheme.background " +
+                "so its subtree's content colour resolves to onBackground.",
+            source.contains("containerColor = MaterialTheme.colorScheme.background"),
+        )
+    }
+
+    @Test
+    fun nameAndHeadingRolesResolveToReadableColorsInDarkMode() {
+        // What the photographed composables resolve to once the chain is
+        // intact: names/headings sit directly on the background (via the
+        // Scaffold/backdrop content colour, onBackground) or on cards
+        // (Surface content colour, onSurface). Both pairs must be
+        // readable in dark mode — this is the exact role that rendered
+        // black (1.16:1) in the user's v2.2.0 screenshots.
+        assertReadable("dark name/heading onBackground/background", DarkColors.onBackground, DarkColors.background)
+        assertReadable("dark name/heading onBackground/surface", DarkColors.onBackground, DarkColors.surface)
+        assertReadable("dark card name onSurface/surface", DarkColors.onSurface, DarkColors.surface)
+        assertTrue(
+            "Dark onBackground must not be a near-black ink",
+            luminance(DarkColors.onBackground) > 0.5,
+        )
     }
 
     @Test

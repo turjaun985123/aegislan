@@ -23,6 +23,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -148,7 +153,6 @@ import com.aegislan.app.ui.components.CoverArt
 import com.aegislan.app.ui.components.KeyValueRow
 import com.aegislan.app.ui.components.Ledge
 import com.aegislan.app.ui.components.ModeTag
-import com.aegislan.app.ui.components.StatTile
 import com.aegislan.app.ui.components.formatBytes
 import com.aegislan.app.ui.components.formatClock
 import com.aegislan.app.ui.components.formatRelative
@@ -206,7 +210,16 @@ fun VaultScreen(state: AppUiState, viewModel: AegisViewModel) {
 
     AuroraBackdrop {
         Scaffold(
-            containerColor = Color.Transparent,
+            // NOT Color.Transparent: a transparent container makes
+            // Scaffold's contentColorFor() return Unspecified, breaking
+            // LocalContentColor for the entire vault subtree — bare
+            // Text/Icon/ShelfText (file & folder names, server name, tab
+            // headings) then render in the platform default BLACK, which
+            // is unreadable in dark mode (user report 2026-12-03;
+            // guarded by DarkThemeContrastTest). The backdrop behind
+            // paints this same background colour, so nothing visual is
+            // lost by the Scaffold owning it.
+            containerColor = MaterialTheme.colorScheme.background,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = { SnackbarHost(snackbar) },
             bottomBar = {
@@ -322,10 +335,6 @@ fun VaultScreen(state: AppUiState, viewModel: AegisViewModel) {
                         onDelete = { dialog = VaultDialog.Delete(it) },
                         onOpenExternally = viewModel::openExternally,
                         onDownload = viewModel::download,
-                        onCancelDownload = viewModel::cancelDownload,
-                        onRetryDownload = viewModel::retryDownload,
-                        onOpenDownloaded = viewModel::openDownloaded,
-                        onShareDownloaded = viewModel::shareDownloaded,
                         onClearFinished = viewModel::clearFinishedUploads,
                     )
                     1 -> DownloadsTab(
@@ -637,8 +646,14 @@ private fun VaultHeader(
         )
         Spacer(Modifier.height(4.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
+            // The old stat card's footer facts live here now, as one
+            // quiet typographic line in the plate (Shelf law: no
+            // dashboard stat panels, no big serif numerals).
+            val access = if (state.canWrite) "Write access" else "Read only"
             Text(
-                state.info?.let { "${it.rootName} · ${modeLabel(it.mode)}" } ?: "Private LAN vault",
+                state.info?.let {
+                    "${it.rootName} · ${modeLabel(it.mode)} · v${it.version} · $access"
+                } ?: "Private LAN vault",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -669,10 +684,6 @@ private fun FilesTab(
     onDelete: (VaultEntry) -> Unit,
     onOpenExternally: (VaultEntry) -> Unit,
     onDownload: (VaultEntry) -> Unit,
-    onCancelDownload: (Long) -> Unit,
-    onRetryDownload: (Long) -> Unit,
-    onOpenDownloaded: (DownloadItem) -> Unit,
-    onShareDownloaded: (DownloadItem) -> Unit,
     onClearFinished: () -> Unit,
 ) {
     var menuFor by remember { mutableStateOf<String?>(null) }
@@ -681,6 +692,10 @@ private fun FilesTab(
     var sortMenuOpen by remember { mutableStateOf(false) }
     var gridMode by rememberSaveable { mutableStateOf(false) }
     val selectionMode = selected.isNotEmpty()
+    // Explicit states: the lists deterministically start at the first
+    // row (no restored mid-row offset clipping the first entry).
+    val listState = rememberLazyListState()
+    val gridState = rememberLazyGridState()
 
     LaunchedEffect(query) {
         if (query.isBlank()) return@LaunchedEffect
@@ -795,12 +810,40 @@ private fun FilesTab(
                         Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Rounded.Sort, null, modifier = Modifier.size(14.dp))
+                        Icon(
+                            Icons.Rounded.Sort,
+                            null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp),
+                        )
                         Spacer(Modifier.width(5.dp))
                         Text(
-                            "$sortKey ${if (sortAsc) "↑" else "↓"}",
+                            sortKey,
                             style = MaterialTheme.typography.labelMedium,
                         )
+                        Spacer(Modifier.width(3.dp))
+                        // Direction is part of the chip (user screenshot
+                        // 2026-12-03: a second bare arrow beside the chip
+                        // read as a duplicate). Tapping the arrow toggles
+                        // direction without opening the key menu.
+                        Box(
+                            Modifier
+                                .clip(CircleShape)
+                                .clickable { sortAsc = !sortAsc }
+                                .semantics {
+                                    contentDescription =
+                                        if (sortAsc) "Ascending, tap to reverse" else "Descending, tap to reverse"
+                                    role = Role.Button
+                                }
+                                .padding(2.dp),
+                        ) {
+                            Icon(
+                                if (sortAsc) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
                     }
                 }
                 DropdownMenu(
@@ -823,18 +866,12 @@ private fun FilesTab(
                     }
                 }
             }
-            IconButton(onClick = { sortAsc = !sortAsc }) {
-                Icon(
-                    if (sortAsc) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
-                    contentDescription = if (sortAsc) "Ascending" else "Descending",
-                    modifier = Modifier.size(18.dp),
-                )
-            }
             Spacer(Modifier.weight(1f))
             IconButton(onClick = { gridMode = !gridMode }) {
                 Icon(
                     if (gridMode) Icons.Rounded.ViewList else Icons.Rounded.GridView,
                     contentDescription = if (gridMode) "List view" else "Grid view",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
@@ -879,25 +916,14 @@ private fun FilesTab(
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 150.dp),
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 112.dp),
+                state = gridState,
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 128.dp),
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
                 verticalArrangement = Arrangement.spacedBy(9.dp),
             ) {
-                item(span = { GridItemSpan(maxLineSpan) }) { SummaryCard(state) }
                 if (state.uploads.isNotEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         UploadsCard(uploads = state.uploads, onClearFinished = onClearFinished)
-                    }
-                }
-                if (state.downloads.isNotEmpty()) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        DownloadsCard(
-                            downloads = state.downloads,
-                            onCancelDownload = onCancelDownload,
-                            onRetryDownload = onRetryDownload,
-                            onOpenDownloaded = onOpenDownloaded,
-                            onShareDownloaded = onShareDownloaded,
-                        )
                     }
                 }
                 when {
@@ -961,26 +987,22 @@ private fun FilesTab(
             // flat rows, hairline dividers between them, no per-row cards.
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 112.dp),
+                state = listState,
+                // Top padding keeps the first row fully clear of the
+                // breadcrumb in the resting state; bottom padding lets
+                // every row scroll clear of the Upload FAB (user
+                // screenshots 2026-12-03).
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 128.dp),
                 verticalArrangement = Arrangement.spacedBy(9.dp),
             ) {
-                item { SummaryCard(state) }
                 if (state.uploads.isNotEmpty()) {
                     item {
                         UploadsCard(uploads = state.uploads, onClearFinished = onClearFinished)
                     }
                 }
-                if (state.downloads.isNotEmpty()) {
-                    item {
-                        DownloadsCard(
-                            downloads = state.downloads,
-                            onCancelDownload = onCancelDownload,
-                            onRetryDownload = onRetryDownload,
-                            onOpenDownloaded = onOpenDownloaded,
-                            onShareDownloaded = onShareDownloaded,
-                        )
-                    }
-                }
+                // No Downloads card here: downloads live in the
+                // Downloads tab (user ruling 2026-12-03 — the Vault
+                // screen is the file list only).
                 when {
                     state.loading && state.entries.isEmpty() -> item { LoadingBlock() }
                     state.entries.isEmpty() -> item {
@@ -1037,10 +1059,18 @@ private fun FilesTab(
 @Composable
 private fun Breadcrumbs(path: String, onNavigate: (String) -> Unit) {
     val segments = path.trim('/').split('/').filter { it.isNotBlank() }
+    val scrollState = rememberScrollState()
+    // The trail scrolls horizontally; on every navigation, settle it at
+    // the end so the CURRENT folder is always fully visible (user
+    // screenshot 2026-12-03: the path ran off the right edge mid-word
+    // with the current folder clipped).
+    LaunchedEffect(path) {
+        scrollState.scrollTo(scrollState.maxValue)
+    }
     Row(
         Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
+            .horizontalScroll(scrollState),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
@@ -1105,58 +1135,6 @@ private fun Breadcrumbs(path: String, onNavigate: (String) -> Unit) {
                     maxLines = 1,
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun SummaryCard(state: AppUiState) {
-    val info = state.info
-    GlassCard(padding = 16.dp) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            StatTile(
-                label = "FILES",
-                value = info?.files?.toString() ?: "—",
-                modifier = Modifier.weight(1f),
-            )
-            StatTile(
-                label = "FOLDERS",
-                value = info?.dirs?.toString() ?: "—",
-                modifier = Modifier.weight(1f),
-            )
-            StatTile(
-                label = "VAULT SIZE",
-                value = info?.bytes?.let(::formatBytes) ?: "—",
-                modifier = Modifier.weight(1f),
-            )
-        }
-        Spacer(Modifier.height(13.dp))
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
-        Spacer(Modifier.height(11.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                Icons.Rounded.Wifi,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(13.dp),
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                "${info?.rootName ?: "Vault"} · v${info?.version ?: "2.1.0"}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                if (state.canWrite) "Write access" else "Read only",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }
@@ -1361,38 +1339,6 @@ private fun DownloadRow(
                     Text("Share", style = MaterialTheme.typography.bodySmall)
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun DownloadsCard(
-    downloads: List<DownloadItem>,
-    onCancelDownload: (Long) -> Unit,
-    onRetryDownload: (Long) -> Unit,
-    onOpenDownloaded: (DownloadItem) -> Unit,
-    onShareDownloaded: (DownloadItem) -> Unit,
-) {
-    GlassCard(padding = 14.dp) {
-        Text(
-            if (downloads.size > 6) "Downloads (${downloads.size})" else "Downloads",
-            style = MaterialTheme.typography.titleMedium,
-        )
-        Text(
-            "Saved to Download/AegisLan on this phone",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        // AppUiState.downloads is newest first, so the head is most recent.
-        downloads.take(6).forEach { item ->
-            Spacer(Modifier.height(8.dp))
-            DownloadRow(
-                item = item,
-                onCancelDownload = onCancelDownload,
-                onRetryDownload = onRetryDownload,
-                onOpenDownloaded = onOpenDownloaded,
-                onShareDownloaded = onShareDownloaded,
-            )
         }
     }
 }

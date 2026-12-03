@@ -149,6 +149,7 @@ fun ConnectScreen(
                         "AegisLAN",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
                     )
                     Text(
                         "Private LAN vault",
