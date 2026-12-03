@@ -143,23 +143,32 @@ jobs:
           RELEASE_KEY_PASSWORD: ${{ env.ANDROID_KEY_PASSWORD }}
         run: ./gradlew --no-daemon --stacktrace assembleRelease
 
-      - name: Stage APK
+      - name: Stage APKs
         run: |
           mkdir -p dist
-          if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then
-            cp android/app/build/outputs/apk/release/app-release.apk dist/aegislan-android.apk
-            echo "packaged signed release APK"
+          REL=android/app/build/outputs/apk/release
+          if [ -f "$REL/app-arm64-v8a-release.apk" ] && [ -f "$REL/app-armeabi-v7a-release.apk" ] && [ -f "$REL/app-universal-release.apk" ]; then
+            # v2.1.0: per-ABI splits + universal, all signed with the release key.
+            cp "$REL/app-arm64-v8a-release.apk"   dist/aegislan-android-arm64-v8a.apk
+            cp "$REL/app-armeabi-v7a-release.apk" dist/aegislan-android-armeabi-v7a.apk
+            cp "$REL/app-universal-release.apk"   dist/aegislan-android-universal.apk
+            echo "packaged signed release APKs (arm64-v8a, armeabi-v7a, universal)"
           elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            echo "::error::Tagged release ($GITHUB_REF) has no signed release APK at android/app/build/outputs/apk/release/app-release.apk — refusing to silently ship the debug APK. Check that the ANDROID_KEYSTORE_* secrets are configured and that the 'Build signed release APK' step succeeded." >&2
+            echo "::error::Tagged release ($GITHUB_REF) is missing signed split release APKs under $REL — refusing to silently ship a debug APK. Check that the ANDROID_KEYSTORE_* secrets are configured and that the 'Build signed release APK' step succeeded." >&2
             exit 1
           else
-            cp android/app/build/outputs/apk/debug/app-debug.apk dist/aegislan-android.apk
-            echo "packaged debug APK (no signing secrets configured)"
+            DBG=android/app/build/outputs/apk/debug
+            if [ -f "$DBG/app-universal-debug.apk" ]; then
+              cp "$DBG/app-universal-debug.apk" dist/aegislan-android-universal.apk
+            else
+              cp "$DBG/app-debug.apk" dist/aegislan-android-universal.apk
+            fi
+            echo "packaged debug APK as universal (no signing secrets configured)"
           fi
-          sha256sum dist/aegislan-android.apk > dist/aegislan-android.apk.sha256
+          ( cd dist && sha256sum aegislan-android-*.apk > android-apks.sha256 && cat android-apks.sha256 )
 
-      - name: Verify staged APK signature
-        if: hashFiles('android/app/build/outputs/apk/release/app-release.apk') != ''
+      - name: Verify staged APK signatures
+        if: hashFiles('android/app/build/outputs/apk/release/app-arm64-v8a-release.apk') != ''
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           APKSIGNER=""
@@ -169,24 +178,170 @@ jobs:
             fi
           done
           if [ -z "$APKSIGNER" ]; then
-            echo "::error::apksigner not found under $SDK_ROOT/build-tools/ — cannot verify the staged release APK." >&2
+            echo "::error::apksigner not found under $SDK_ROOT/build-tools/ — cannot verify the staged release APKs." >&2
             exit 1
           fi
-          echo "Verifying dist/aegislan-android.apk with $APKSIGNER"
-          "$APKSIGNER" verify --verbose --print-certs dist/aegislan-android.apk
+          for apk in dist/aegislan-android-arm64-v8a.apk dist/aegislan-android-armeabi-v7a.apk dist/aegislan-android-universal.apk; do
+            echo "Verifying $apk with $APKSIGNER"
+            "$APKSIGNER" verify --verbose --print-certs "$apk"
+          done
 
       - uses: actions/upload-artifact@v4
         with:
           name: aegislan-android
           path: |
-            dist/aegislan-android.apk
-            dist/aegislan-android.apk.sha256
+            dist/aegislan-android-*.apk
+            dist/android-apks.sha256
+          if-no-files-found: error
+
+  server-linux-arm64:
+    name: Server (Linux arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-14
+          g++-14 --version
+          uname -m
+
+      - name: Build hardened release
+        run: make -C server release CXX=g++-14
+
+      - name: Unit tests (native arm64)
+        run: make -C server test CXX=g++-14
+
+      - name: Check web assets are registered for embedding
+        run: python3 tools/check_web_assets.py
+
+      - name: Package binary
+        run: |
+          mkdir -p dist
+          cp server/build/aegislan dist/aegislan-linux-arm64
+          chmod +x dist/aegislan-linux-arm64
+          file dist/aegislan-linux-arm64
+          tar -C dist -czf dist/aegislan-linux-arm64.tar.gz aegislan-linux-arm64
+          sha256sum dist/aegislan-linux-arm64.tar.gz > dist/aegislan-linux-arm64.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aegislan-linux-arm64
+          path: |
+            dist/aegislan-linux-arm64.tar.gz
+            dist/aegislan-linux-arm64.sha256
+          if-no-files-found: error
+
+  server-macos:
+    name: Server (macOS arm64)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          clang++ --version
+          uname -m
+          python3 --version
+
+      - name: Build (CMake, AppleClang)
+        run: |
+          cmake -S server -B server/build-cmake -DCMAKE_BUILD_TYPE=Release
+          cmake --build server/build-cmake -j3
+
+      - name: Unit tests (native Apple Silicon)
+        run: |
+          mkdir -p server/build-tests
+          clang++ -std=c++23 -O1 -Iserver/src -Iserver/build-cmake \
+            server/tests/test_core.cpp server/src/safe_vfs.cpp server/src/http_parser.cpp \
+            server/src/net_utils.cpp server/src/logger.cpp -o server/build-tests/aegislan_tests
+          clang++ -std=c++23 -O1 -Iserver/src -Iserver/build-cmake \
+            server/tests/test_auth.cpp server/src/auth.cpp server/src/logger.cpp \
+            server/src/net_utils.cpp -o server/build-tests/test_auth
+          server/build-tests/aegislan_tests
+          server/build-tests/test_auth
+
+      - name: Smoke check
+        run: |
+          server/build-cmake/aegislan --version
+          file server/build-cmake/aegislan
+
+      - name: Package binary
+        run: |
+          mkdir -p dist
+          cp server/build-cmake/aegislan dist/aegislan-macos-arm64
+          chmod +x dist/aegislan-macos-arm64
+          tar -C dist -czf dist/aegislan-macos-arm64.tar.gz aegislan-macos-arm64
+          shasum -a 256 dist/aegislan-macos-arm64.tar.gz > dist/aegislan-macos-arm64.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aegislan-macos-arm64
+          path: |
+            dist/aegislan-macos-arm64.tar.gz
+            dist/aegislan-macos-arm64.sha256
+          if-no-files-found: error
+
+  server-android-ndk:
+    name: Server (Android NDK arm64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Android NDK r27
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(command -v sdkmanager || echo "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager")"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "ndk;27.0.12077973"
+          echo "NDK_HOME=$SDK_ROOT/ndk/27.0.12077973" >> "$GITHUB_ENV"
+
+      - name: Build server with the NDK toolchain (arm64-v8a, API 26, static libc++)
+        run: |
+          cmake -S server -B server/build-ndk \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-26 \
+            -DANDROID_STL=c++_static \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build server/build-ndk -j
+
+      - name: Verify the artifact is a standalone AArch64 Android ELF
+        run: |
+          file server/build-ndk/aegislan
+          "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -h server/build-ndk/aegislan | grep -E "Class|Machine|Type"
+          echo "--- dynamic dependencies (must NOT list libc++_shared.so) ---"
+          "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d server/build-ndk/aegislan | grep NEEDED || true
+          if "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d server/build-ndk/aegislan | grep -q "libc++_shared"; then
+            echo "::error::Android server binary depends on libc++_shared.so — not standalone" >&2
+            exit 1
+          fi
+
+      - name: Package binary
+        run: |
+          mkdir -p dist
+          cp server/build-ndk/aegislan dist/aegislan-android-arm64
+          chmod +x dist/aegislan-android-arm64
+          cp docs/README-ANDROID-SERVER.md dist/
+          tar -C dist -czf dist/aegislan-android-server-arm64.tar.gz aegislan-android-arm64 README-ANDROID-SERVER.md
+          sha256sum dist/aegislan-android-server-arm64.tar.gz > dist/aegislan-android-server-arm64.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aegislan-android-server-arm64
+          path: |
+            dist/aegislan-android-server-arm64.tar.gz
+            dist/aegislan-android-server-arm64.sha256
           if-no-files-found: error
 
   publish:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [server, android]
+    needs: [server, server-linux-arm64, server-macos, server-android-ndk, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -201,16 +356,49 @@ jobs:
       - name: Create checksums
         run: |
           cd release
-          ( cd aegislan-linux && sha256sum aegislan-linux-x86_64.tar.gz ) > SHA256SUMS
-          ( cd aegislan-android && sha256sum aegislan-android.apk ) >> SHA256SUMS
+          : > SHA256SUMS
+          for f in \
+            aegislan-linux/aegislan-linux-x86_64.tar.gz \
+            aegislan-linux-arm64/aegislan-linux-arm64.tar.gz \
+            aegislan-macos-arm64/aegislan-macos-arm64.tar.gz \
+            aegislan-android-server-arm64/aegislan-android-server-arm64.tar.gz \
+            aegislan-android/aegislan-android-arm64-v8a.apk \
+            aegislan-android/aegislan-android-armeabi-v7a.apk \
+            aegislan-android/aegislan-android-universal.apk ; do
+            sha256sum "$f" | sed 's| .*/|  |' >> SHA256SUMS
+          done
           cat SHA256SUMS
 
       - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          body: |
+            ## Which file do I need?
+
+            | Your device | Download |
+            |---|---|
+            | Android phone, modern 64-bit (almost all phones since ~2017) | `aegislan-android-arm64-v8a.apk` |
+            | Android phone, older 32-bit only | `aegislan-android-armeabi-v7a.apk` |
+            | Android phone, not sure | `aegislan-android-universal.apk` |
+            | Linux PC (Intel/AMD 64-bit) | `aegislan-linux-x86_64.tar.gz` |
+            | Linux ARM64 (Raspberry Pi, ARM servers) | `aegislan-linux-arm64.tar.gz` |
+            | macOS (Apple Silicon) | `aegislan-macos-arm64.tar.gz` |
+            | Run the server itself on an Android phone (Termux / adb shell) | `aegislan-android-server-arm64.tar.gz` |
+
+            All APKs are signed with the same release key as v2.0.0 and update it in place.
+            Windows is not in this release: the server's file-access layer is built on POSIX
+            dirfd/openat semantics with no Win32 equivalent — tracked as a scoped follow-up.
           files: |
             release/aegislan-linux/aegislan-linux-x86_64.tar.gz
             release/aegislan-linux/aegislan-linux-x86_64.sha256
-            release/aegislan-android/aegislan-android.apk
-            release/aegislan-android/aegislan-android.apk.sha256
+            release/aegislan-linux-arm64/aegislan-linux-arm64.tar.gz
+            release/aegislan-linux-arm64/aegislan-linux-arm64.sha256
+            release/aegislan-macos-arm64/aegislan-macos-arm64.tar.gz
+            release/aegislan-macos-arm64/aegislan-macos-arm64.sha256
+            release/aegislan-android-server-arm64/aegislan-android-server-arm64.tar.gz
+            release/aegislan-android-server-arm64/aegislan-android-server-arm64.sha256
+            release/aegislan-android/aegislan-android-arm64-v8a.apk
+            release/aegislan-android/aegislan-android-armeabi-v7a.apk
+            release/aegislan-android/aegislan-android-universal.apk
+            release/aegislan-android/android-apks.sha256
             release/SHA256SUMS

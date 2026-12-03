@@ -18,8 +18,17 @@ DEPS := $(OBJS:.o=.d)
 
 CPPFLAGS += -I$(SRC_DIR) -I$(BUILD) -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE
 CXXFLAGS ?= -std=c++23 -O2 -g
+# -fcf-protection is an x86-only option: gate it on the compiler's target
+# machine so aarch64 (Linux ARM runners, NDK clang) builds are not broken
+# by a flag meant for x86 CET.
+CXX_MACHINE := $(shell $(CXX) -dumpmachine 2>/dev/null)
+ifneq (,$(findstring x86_64,$(CXX_MACHINE)))
+CF_PROTECT := -fcf-protection=full
+else
+CF_PROTECT :=
+endif
 CXXFLAGS += -pipe -Wall -Wextra -Wpedantic -Wshadow -Wformat=2 \
-            -fstack-protector-strong -fstack-clash-protection -fcf-protection=full \
+            -fstack-protector-strong -fstack-clash-protection $(CF_PROTECT) \
             -fno-omit-frame-pointer -D_GLIBCXX_ASSERTIONS
 LDFLAGS  += -pthread
 HARDEN_LDFLAGS := -Wl,-z,relro,-z,now,-z,noexecstack -Wl,--as-needed -pie
@@ -29,7 +38,7 @@ HARDEN_LDFLAGS := -Wl,-z,relro,-z,now,-z,noexecstack -Wl,--as-needed -pie
 all: $(BIN)
 
 release: CXXFLAGS := -std=c++23 -O3 -DNDEBUG -pipe -Wall -Wextra -Wpedantic \
-                     -fstack-protector-strong -fstack-clash-protection -fcf-protection=full \
+                     -fstack-protector-strong -fstack-clash-protection $(CF_PROTECT) \
                      -fno-omit-frame-pointer -flto -D_FORTIFY_SOURCE=3
 release: LDFLAGS += $(HARDEN_LDFLAGS) -flto
 release: clean $(BIN)

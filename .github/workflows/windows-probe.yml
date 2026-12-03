@@ -1,0 +1,48 @@
+name: Windows Port Probe
+
+# Evidence-gathering only — NOT part of CI or releases. The server is built
+# on POSIX dirfd/openat (safe_vfs), signalfd, getrandom and BSD sockets;
+# this workflow documents exactly where a MinGW build stops, so the Windows
+# port can be scoped from compiler output instead of guesses. It is
+# expected to FAIL until a real Win32 backend for safe_vfs exists.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Probe MinGW build (expected to fail)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-python
+
+      - name: Attempt build (failure is the deliverable)
+        shell: msys2 {0}
+        continue-on-error: true
+        run: |
+          cmake -S server -B server/build-win -G Ninja -DCMAKE_BUILD_TYPE=Release 2>&1 | tee win-configure.log
+          cmake --build server/build-win -j 2>&1 | tee win-build.log
+          echo "---- first compiler errors ----"
+          grep -m 40 -E "error:" win-build.log || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-probe-logs
+          path: |
+            win-configure.log
+            win-build.log
+          if-no-files-found: warn

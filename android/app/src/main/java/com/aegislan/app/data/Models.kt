@@ -44,7 +44,7 @@ data class ServerInfo(
             }
             return ServerInfo(
                 app = json.optString("app", "AegisLAN"),
-                version = json.optString("version", "2.0.0"),
+                version = json.optString("version", "2.1.0"),
                 hostname = json.optString("hostname", "LAN"),
                 rootName = json.optString("root_name", "Vault"),
                 mode = json.optString("mode", "balanced"),

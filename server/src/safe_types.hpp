@@ -119,9 +119,25 @@ using UniqueDir = std::unique_ptr<DIR, DirDeleter>;
     return diff == 0U;
 }
 
-// Cryptographically secure random bytes via kernel getrandom() with /dev/urandom fallback.
+// Cryptographically secure random bytes via the kernel CSPRNG (getrandom()
+// on Linux/Android, getentropy() on macOS) with /dev/urandom fallback.
+// Fail-closed: any path that cannot produce full-strength bytes returns
+// false; there is no weak fallback anywhere.
 [[nodiscard]] inline bool csprng_bytes(std::span<uint8_t> out) noexcept {
     size_t offset = 0;
+#if defined(__APPLE__)
+    // macOS has no getrandom(); getentropy(2) is the kernel CSPRNG entry
+    // point (max 256 bytes per call).
+    while (offset < out.size()) {
+        const size_t chunk = std::min<size_t>(out.size() - offset, 256);
+        if (::getentropy(out.data() + offset, chunk) != 0) break;
+        offset += chunk;
+    }
+    if (offset == out.size()) {
+        return true;
+    }
+    offset = 0;  // discard partial entropy; the fallback refills from scratch
+#else
     while (offset < out.size()) {
         const ssize_t n = ::getrandom(out.data() + offset, out.size() - offset, 0);
         if (n > 0) {
@@ -136,6 +152,7 @@ using UniqueDir = std::unique_ptr<DIR, DirDeleter>;
     if (offset == out.size()) {
         return true;
     }
+#endif
 
     UniqueFd urandom(::open("/dev/urandom", O_RDONLY | O_CLOEXEC));
     if (!urandom.valid()) {

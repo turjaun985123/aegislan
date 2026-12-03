@@ -10,6 +10,12 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#if defined(__APPLE__) && !defined(SOCK_CLOEXEC)
+// macOS does not define SOCK_CLOEXEC; the discovery socket is process-lifetime
+// and never survives an exec in practice, so 0 is a safe stand-in here.
+#define SOCK_CLOEXEC 0
+#endif
+
 namespace aegislan {
 
 namespace {

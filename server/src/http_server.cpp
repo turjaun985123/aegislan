@@ -11,9 +11,16 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <sstream>
-#include <sys/sendfile.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+#include "plat_compat.hpp"
+
+#if defined(__APPLE__) && !defined(MSG_NOSIGNAL)
+// macOS has no MSG_NOSIGNAL; SIGPIPE is suppressed per-socket with
+// SO_NOSIGPIPE instead (set on accept in plat::accept_cloexec).
+#define MSG_NOSIGNAL 0
+#endif
 
 namespace aegislan {
 
@@ -82,9 +89,9 @@ Result<void> HttpServer::start() {
     listener_ = std::move(*listener);
 
     int pipe_fds[2] = {-1, -1};
-    if (::pipe2(pipe_fds, O_CLOEXEC | O_NONBLOCK) != 0) {
+    if (plat::pipe_cloexec_nonblock(pipe_fds) != 0) {
         return make_error(ErrorCode::IoError,
-                          std::string("pipe2 failed: ") + std::strerror(errno));
+                          std::string("pipe failed: ") + std::strerror(errno));
     }
     stop_pipe_read_.reset(pipe_fds[0]);
     stop_pipe_write_.reset(pipe_fds[1]);
@@ -193,9 +200,8 @@ void HttpServer::accept_loop(int signal_fd) {
             for (int i = 0; i < 32; ++i) {
                 sockaddr_storage addr{};
                 socklen_t addr_len = sizeof(addr);
-                const int client = ::accept4(listener_.get(),
-                                             reinterpret_cast<sockaddr*>(&addr),
-                                             &addr_len, SOCK_CLOEXEC);
+                const int client = plat::accept_cloexec(
+                    listener_.get(), reinterpret_cast<sockaddr*>(&addr), &addr_len);
                 if (client < 0) {
                     if (errno == EAGAIN || errno == EWOULDBLOCK) break;
                     if (errno == EINTR) continue;
@@ -433,7 +439,7 @@ bool HttpServer::write_response(int client_fd, HttpResponse& res, bool keep_aliv
             if (download_expired()) return false;
             const size_t chunk = static_cast<size_t>(
                 std::min<uint64_t>(remaining, 1ULL << 30));
-            const ssize_t n = ::sendfile(client_fd, res.file_fd.get(), &offset, chunk);
+            const ssize_t n = plat::send_file(client_fd, res.file_fd.get(), &offset, chunk);
             if (n > 0) {
                 const size_t written = static_cast<size_t>(n);
                 remaining -= written;

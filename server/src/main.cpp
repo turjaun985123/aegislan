@@ -11,6 +11,7 @@
 #include <array>
 #include <chrono>
 #include <csignal>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -21,7 +22,11 @@
 #include <pthread.h>
 #include <sstream>
 #include <string>
+#if !defined(__APPLE__)
 #include <sys/signalfd.h>
+#else
+#include <thread>  // macOS: sigwait thread + pipe stands in for signalfd
+#endif
 #include <unistd.h>
 #include <vector>
 
@@ -435,15 +440,41 @@ int main(int argc, char** argv) {
     }
 
     // The signal mask itself was installed near the top of main (before the
-    // server was constructed); here we only create the signalfd from it.
-    const int signal_fd = ::signalfd(-1, &mask, SFD_CLOEXEC);
+    // server was constructed); here we only create the signal fd from it.
+    int signal_fd = -1;
+    int sig_pipe_write = -1;  // macOS only: write end of the signal pipe
+#if defined(__APPLE__)
+    // macOS has no signalfd: a sigwait thread writes one uint64 token into
+    // a pipe, which is exactly what HttpServer::accept_loop reads from its
+    // signal fd. The mask is blocked in every thread, so sigwait is the
+    // only delivery path — same semantics as signalfd on Linux.
+    {
+        int sig_pipe[2] = {-1, -1};
+        if (::pipe(sig_pipe) != 0) {
+            std::cerr << paint.red("error: ") << "unable to create signal pipe\n";
+            return 1;
+        }
+        signal_fd = sig_pipe[0];
+        sig_pipe_write = sig_pipe[1];
+        std::thread([write_end = sig_pipe_write, mask]() mutable {
+            int sig = 0;
+            if (::sigwait(&mask, &sig) == 0) {
+                const uint64_t token = 1;
+                [[maybe_unused]] const ssize_t n = ::write(write_end, &token, sizeof(token));
+            }
+        }).detach();
+    }
+#else
+    signal_fd = ::signalfd(-1, &mask, SFD_CLOEXEC);
     if (signal_fd < 0) {
         std::cerr << paint.red("error: ") << "unable to create signalfd\n";
         return 1;
     }
+#endif
 
     server.run(signal_fd);
     ::close(signal_fd);
+    if (sig_pipe_write >= 0) ::close(sig_pipe_write);
     if (discovery) discovery->stop();
 
     const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(

@@ -43,9 +43,19 @@ add_executable(aegislan
 target_include_directories(aegislan PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_BINARY_DIR})
 target_compile_options(aegislan PRIVATE
     -Wall -Wextra -Wpedantic -Wshadow -Wformat=2
-    -fstack-protector-strong -fstack-clash-protection -fcf-protection=full
-    -fno-omit-frame-pointer -D_GLIBCXX_ASSERTIONS)
-target_link_options(aegislan PRIVATE -Wl,-z,relro,-z,now,-z,noexecstack -Wl,--as-needed)
+    -fstack-protector-strong
+    -fno-omit-frame-pointer)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # GNU/Linux-only hardening: x86 CET flag, GNU ld -z options and the
+    # libstdc++ assertion macro mean nothing to (or break) the macOS and
+    # Android NDK toolchains, which share this file for the v2.1.0 matrix.
+    target_compile_options(aegislan PRIVATE
+        -fstack-clash-protection -D_GLIBCXX_ASSERTIONS)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+        target_compile_options(aegislan PRIVATE -fcf-protection=full)
+    endif()
+    target_link_options(aegislan PRIVATE -Wl,-z,relro,-z,now,-z,noexecstack -Wl,--as-needed)
+endif()
 target_link_libraries(aegislan PRIVATE Threads::Threads)
 add_dependencies(aegislan aegislan_web_assets)
 

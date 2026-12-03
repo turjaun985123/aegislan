@@ -1052,7 +1052,7 @@ private fun SummaryCard(state: AppUiState) {
             )
             Spacer(Modifier.width(6.dp))
             Text(
-                "${info?.rootName ?: "Vault"} · v${info?.version ?: "2.0.0"}",
+                "${info?.rootName ?: "Vault"} · v${info?.version ?: "2.1.0"}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -1897,7 +1897,7 @@ private fun SettingsTab(
             Spacer(Modifier.height(9.dp))
             KeyValueRow("Vault root", info?.rootName ?: "—")
             Spacer(Modifier.height(9.dp))
-            KeyValueRow("Version", "AegisLAN ${info?.version ?: "2.0.0"}")
+            KeyValueRow("Version", "AegisLAN ${info?.version ?: "2.1.0"}")
             Spacer(Modifier.height(9.dp))
             KeyValueRow(
                 "Upload limit",
@@ -2025,7 +2025,7 @@ private fun SettingsTab(
         }
         Spacer(Modifier.height(16.dp))
         Text(
-            "AegisLAN 2.0.0 · C++23 server · Jetpack Compose client",
+            "AegisLAN 2.1.0 · C++23 server · Jetpack Compose client",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.fillMaxWidth(),

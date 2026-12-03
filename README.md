@@ -82,6 +82,19 @@ AEGISLAN_VERSION=v1.0.0 AEGISLAN_INSTALL_DIR=/usr/local/bin \
   bash -c "$(curl -fsSL https://raw.githubusercontent.com/turjaun985123/aegislan/refs/heads/main/install.sh)"
 ```
 
+### Which release file do I need? (v2.1.0+)
+
+| Your device | Download |
+|---|---|
+| Android phone, modern 64-bit (almost all phones since ~2017) | `aegislan-android-arm64-v8a.apk` |
+| Android phone, older 32-bit only | `aegislan-android-armeabi-v7a.apk` |
+| Android phone, not sure | `aegislan-android-universal.apk` (works on both, slightly larger) |
+| Linux PC (Intel/AMD 64-bit) | `aegislan-linux-x86_64.tar.gz` |
+| Linux ARM64 (Raspberry Pi 4/5, ARM servers, Asahi) | `aegislan-linux-arm64.tar.gz` |
+| macOS (Apple Silicon, M1 or newer) | `aegislan-macos-arm64.tar.gz` |
+| Run the **server itself on an Android phone** (Termux or adb shell, arm64) | `aegislan-android-server-arm64.tar.gz` — see `docs/README-ANDROID-SERVER.md` |
+| Windows | Not available yet — the server's file-access layer is built on POSIX dirfd/openat semantics that have no Win32 equivalent; tracked as a scoped follow-up, not a silent gap. |
+
 ### Manual install
 
 Download the latest `aegislan-linux-x86_64.tar.gz` from [Releases](https://github.com/turjaun985123/aegislan/releases), then:

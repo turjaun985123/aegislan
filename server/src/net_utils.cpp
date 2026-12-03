@@ -14,6 +14,22 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#if defined(__APPLE__)
+// macOS lacks the Linux socket-type flags and MSG_NOSIGNAL: the flags are
+// applied with fcntl after socket creation, and SIGPIPE is suppressed
+// per-socket with SO_NOSIGPIPE (see plat::accept_cloexec).
+#include <fcntl.h>
+#ifndef SOCK_CLOEXEC
+#define SOCK_CLOEXEC 0
+#endif
+#ifndef SOCK_NONBLOCK
+#define SOCK_NONBLOCK 0
+#endif
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
+#endif
+
 namespace aegislan {
 
 namespace {
@@ -134,6 +150,17 @@ Result<UniqueFd> create_tcp_listener(std::string_view bind_host, uint16_t port) 
             last_errno = errno;
             continue;
         }
+#if defined(__APPLE__)
+        // SOCK_CLOEXEC / SOCK_NONBLOCK were no-ops above; apply them now.
+        {
+            const int fl = ::fcntl(fd.get(), F_GETFL, 0);
+            if (fl >= 0) (void)::fcntl(fd.get(), F_SETFL, fl | O_NONBLOCK);
+            const int df = ::fcntl(fd.get(), F_GETFD, 0);
+            if (df >= 0) (void)::fcntl(fd.get(), F_SETFD, df | FD_CLOEXEC);
+            const int yes = 1;
+            (void)::setsockopt(fd.get(), SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+        }
+#endif
         const int yes = 1;
         ::setsockopt(fd.get(), SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
 
