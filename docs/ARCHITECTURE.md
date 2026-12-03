@@ -264,25 +264,64 @@ probe under msys2). Tags matching `v*` additionally run the **publish**
 job. There are no local-only gates: what CI runs is exactly the table
 above.
 
-## Design system — "Aegis Workstation" v1
+## Design system — "Shelf" (v2.2.0)
 
-One token set, two implementations, same names and values:
+One design language, two implementations, shipped in v2.2.0 (replacing
+"Aegis Workstation" v1):
 
-- **Web:** CSS custom properties at the top of `server/web/app.css`
-  (`--bg`, `--surface`, `--surface-2`, `--border`, `--text`, `--accent`,
-  `--danger`, `--warn`, `--ok`, `--focus-ring`, radii/spacing/type vars),
-  dark by default with a light theme via `data-theme` / OS preference.
+- **Web:** CSS custom properties at the top of `server/web/app.css` —
+  warm paper light theme (`--bg #F6F0E4`, rail `#EFE4C9`) and warm
+  charcoal-brown dark theme (`--bg #1D140D`, rail `#150E08`), designed
+  separately rather than inverted. Kiln-clay accent (`#A84A12` light /
+  `#F0924C` dark) is reserved for **actions only** (buttons, active-nav
+  indicator, selection, progress, focus rings).
 - **Android:** `ui/theme/Theme.kt` — the only place hex values live —
-  mapping the same tokens onto Material 3 color roles.
+  the same tokens mapped onto Material 3 roles, plus a `ShelfPalette`
+  composition local for the plank/ledge/docked-bar tokens.
 
-Binding rules: one blue accent (`#1B66C9` light / `#7FB3EC` dark);
-semantic colors only for status; every surface fully opaque (the modal
-scrim is the only translucency, with no blur behind it); **no gradients,
-glass, backdrop-filter, glows or aurora anywhere**; surfaces bg
-`#F7F8FA`/`#10151C`, surface `#FFFFFF`/`#171E27`, surface-2
-`#EEF1F5`/`#1F2833`, border `#D6DBE3`/`#2E3947`, text `#17202B`/`#EDF1F6`;
-system font stack only (CSP forbids external fonts); 4-pt spacing;
-radii 4/8/12/16/pill; elevation is a 1 px border first, neutral shadow
-second; motion 120/180 ms ease-out with a reduced-motion block; touch
-targets ≥ 44 px web / ≥ 48 dp Android. File-kind icon colors are
-icon-only and never become surface colors.
+Binding rules (both platforms):
+
+- **Status is typography, never colour.** Connection and transfer
+  states are shown as neutral wording ("Ready · Session secure",
+  "Out of reach · Last seen …", "Done · 240 MB"). There are no coloured
+  status dots, pills or status words anywhere in either client.
+- **No gradients, glass, backdrop-filter or glows in chrome**; every
+  surface fully opaque (the modal scrim is the only translucency, with
+  no blur behind it).
+- **Folders are covers on a ledge**, with a fan of preview plates;
+  files live in one continuous list with hairline dividers (never
+  per-row cards); multi-select actions dock to the bottom edge.
+- Radii and spacing follow the prototype token set; motion respects
+  reduced-motion settings; touch targets ≥ 44 px web / ≥ 48 dp Android.
+
+### Embedded fonts (both clients, no external requests)
+
+Custom fonts are embedded locally — nothing is fetched from a font
+CDN, and the CSP (`font-src 'self'`) is unchanged:
+
+| Role | Family | Web | Android |
+| --- | --- | --- | --- |
+| Display / serif | Fraunces (OFL) | WOFF2 in `server/web/fonts/` | static TTFs in `res/font/` |
+| UI / body | Instrument Sans (OFL) | WOFF2 | static TTFs |
+| Mono (addresses, PIN) | IBM Plex Mono (OFL) | WOFF2 | static TTF |
+| Bengali fallback | Hind Siliguri (OFL) | WOFF2, `unicode-range: U+0980–09FE` | static TTFs |
+
+- **Serif contract:** Fraunces is used only for screen titles,
+  folder/cover names, the server/vault name, and connect/empty-state
+  headlines. Everything else is Instrument Sans; figures are tabular.
+- **Web embedding:** `tools/embed_web.py` embeds text assets as raw
+  strings and binary assets (the WOFF2s) as byte arrays behind the same
+  `web::Asset` string_view interface, served same-origin under
+  `/assets/fonts/` by a prefix route in `router.cpp`.
+  `tools/test_web_assets.py` proves in CI that every embedded font is
+  byte-identical to its source file (SHA-256). Web total: 309,888 B.
+- **Android embedding:** the ten static TTFs live in
+  `android/app/src/main/res/font/` with family XMLs, wired into
+  `AegisTypography` in `Theme.kt`. Bengali runs are routed to Hind
+  Siliguri by the `ShelfText` wrapper in `ui/theme/Fonts.kt`
+  (Compose `FontFamily` is weight-keyed, not script-keyed), unit-tested
+  in `ShelfTextTest`. Android total: 500,540 B.
+- **Licences:** each family's OFL text ships with the fonts —
+  `server/web/fonts/licenses/` on the web (also served by the binary)
+  and `android/app/src/main/assets/licenses/` in the app. See
+  `docs/FONTS.md` for sources and versions.
