@@ -1,0 +1,147 @@
+package com.aegislan.app
+
+import androidx.compose.ui.graphics.Color
+import com.aegislan.app.ui.theme.DarkColors
+import com.aegislan.app.ui.theme.LightColors
+import com.aegislan.app.ui.theme.ShelfDark
+import com.aegislan.app.ui.theme.ShelfLight
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import java.io.File
+import kotlin.math.pow
+
+/**
+ * Dark-mode legibility guard (user report 2026-12-03: "Don't use black
+ * font color in dark mode in android apk").
+ *
+ * Root cause this guards against: v2.2.0's VaultScreen set
+ * `Scaffold(containerColor = Color.Transparent)` so the backdrop would
+ * show through. A transparent Scaffold container makes
+ * `contentColorFor()` return [Color.Unspecified], which silently breaks
+ * the LocalContentColor chain for the whole subtree — every bare
+ * Text/Icon/ShelfText (file & folder names, the server name, tab
+ * headings) then falls back to the platform default, BLACK. Invisible
+ * in light mode (black ≈ ink on paper), unreadable in dark mode
+ * (black on #1D140D charcoal ≈ 1.16:1). ConnectScreen's root
+ * (AuroraBackdrop) provided no content colour at all, same class.
+ *
+ * Two layers of guard:
+ *  1. Contrast: every text-role colour of BOTH schemes must reach
+ *     WCAG 4.5:1 against the surfaces it renders on.
+ *  2. Chain: the source-level invariants that keep LocalContentColor
+ *     flowing — no transparent Scaffold container, and the app backdrop
+ *     must provide a content colour.
+ */
+class DarkThemeContrastTest {
+
+    // --- WCAG contrast math (sRGB relative luminance) -------------------
+
+    private fun luminance(color: Color): Double {
+        fun linear(channel: Float): Double {
+            val c = channel.toDouble()
+            return if (c <= 0.04045) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
+        }
+        return 0.2126 * linear(color.red) +
+            0.7152 * linear(color.green) +
+            0.0722 * linear(color.blue)
+    }
+
+    private fun contrast(foreground: Color, background: Color): Double {
+        val lf = luminance(foreground)
+        val lb = luminance(background)
+        val hi = maxOf(lf, lb)
+        val lo = minOf(lf, lb)
+        return (hi + 0.05) / (lo + 0.05)
+    }
+
+    private fun assertReadable(role: String, fg: Color, bg: Color) {
+        val ratio = contrast(fg, bg)
+        assertTrue(
+            "$role contrast %.2f:1 is below 4.5:1".format(ratio),
+            ratio >= 4.5,
+        )
+    }
+
+    // --- Layer 1: the schemes themselves are legible --------------------
+
+    @Test
+    fun darkSchemeTextRolesAreReadableOnDarkSurfaces() {
+        val scheme = DarkColors
+        assertReadable("dark onBackground/background", scheme.onBackground, scheme.background)
+        assertReadable("dark onSurface/surface", scheme.onSurface, scheme.surface)
+        assertReadable("dark onSurfaceVariant/background", scheme.onSurfaceVariant, scheme.background)
+        assertReadable("dark onSurfaceVariant/surface", scheme.onSurfaceVariant, scheme.surface)
+        assertReadable("dark onPrimary/primary", scheme.onPrimary, scheme.primary)
+        assertReadable(
+            "dark onPrimaryContainer/primaryContainer",
+            scheme.onPrimaryContainer,
+            scheme.primaryContainer,
+        )
+        assertReadable(
+            "dark onSecondaryContainer/secondaryContainer",
+            scheme.onSecondaryContainer,
+            scheme.secondaryContainer,
+        )
+        assertReadable("dark onErrorContainer/errorContainer", scheme.onErrorContainer, scheme.errorContainer)
+        // Shelf docked bar: ink on the bar token.
+        assertReadable("dark shelf barInk/bar", ShelfDark.barInk, ShelfDark.bar)
+        assertReadable("dark shelf soft/background", ShelfDark.soft, scheme.background)
+    }
+
+    @Test
+    fun lightSchemeTextRolesAreReadableOnLightSurfaces() {
+        val scheme = LightColors
+        assertReadable("light onBackground/background", scheme.onBackground, scheme.background)
+        assertReadable("light onSurface/surface", scheme.onSurface, scheme.surface)
+        assertReadable("light onSurfaceVariant/background", scheme.onSurfaceVariant, scheme.background)
+        assertReadable("light onSurfaceVariant/surface", scheme.onSurfaceVariant, scheme.surface)
+        assertReadable("light onPrimary/primary", scheme.onPrimary, scheme.primary)
+        assertReadable(
+            "light onPrimaryContainer/primaryContainer",
+            scheme.onPrimaryContainer,
+            scheme.primaryContainer,
+        )
+        assertReadable("light shelf barInk/bar", ShelfLight.barInk, ShelfLight.bar)
+        assertReadable("light shelf soft/background", ShelfLight.soft, scheme.background)
+    }
+
+    // --- Layer 2: the content-colour chain stays intact -----------------
+
+    private fun sourceFile(relativeFromAppModule: String): File {
+        val candidates = listOf(
+            File(relativeFromAppModule), // working dir = android/app (Gradle default)
+            File("app/$relativeFromAppModule"), // working dir = android/
+            File("android/app/$relativeFromAppModule"), // working dir = repo root
+        )
+        return candidates.firstOrNull { it.isFile }
+            ?: fail("Guard could not locate $relativeFromAppModule from ${File(".").absolutePath}")
+    }
+
+    @Test
+    fun vaultScaffoldDoesNotBreakContentColorWithTransparentContainer() {
+        val source = sourceFile(
+            "src/main/java/com/aegislan/app/ui/screens/VaultScreen.kt",
+        ).readText()
+        assertFalse(
+            "VaultScreen Scaffold must not use containerColor = Color.Transparent: " +
+                "a transparent container makes contentColorFor() return Unspecified, " +
+                "breaking LocalContentColor so bare text renders BLACK in dark mode.",
+            source.contains("containerColor = Color.Transparent"),
+        )
+    }
+
+    @Test
+    fun backdropProvidesAContentColor() {
+        val source = sourceFile(
+            "src/main/java/com/aegislan/app/ui/components/Common.kt",
+        ).readText()
+        assertTrue(
+            "AuroraBackdrop must provide LocalContentColor (onBackground) for its " +
+                "subtree: screens rooted in it without a Scaffold otherwise inherit " +
+                "the platform default content colour, BLACK, in dark mode.",
+            source.contains("LocalContentColor provides"),
+        )
+    }
+}

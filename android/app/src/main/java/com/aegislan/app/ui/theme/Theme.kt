@@ -86,7 +86,7 @@ data class ShelfPalette(
     val rail: Color,
 )
 
-private val ShelfLight = ShelfPalette(
+internal val ShelfLight = ShelfPalette(
     plank = Color(0xFF8A5A2B), // --plank
     plankTop = Color(0xFFB07C3E), // --plankTop
     plankEdge = Color(0xFF6E4520), // --plankEdge
@@ -99,7 +99,7 @@ private val ShelfLight = ShelfPalette(
     rail = RailLight,
 )
 
-private val ShelfDark = ShelfPalette(
+internal val ShelfDark = ShelfPalette(
     plank = Color(0xFF0E0805),
     plankTop = Color(0xFF7A4E24),
     plankEdge = Color(0xFF000000),
@@ -120,7 +120,7 @@ val MaterialTheme.shelf: ShelfPalette
     @ReadOnlyComposable
     get() = LocalShelfPalette.current
 
-private val LightColors = lightColorScheme(
+internal val LightColors = lightColorScheme(
     primary = AccentLight,
     onPrimary = AccentOnLight,
     primaryContainer = AccentSoftLight,
@@ -154,7 +154,7 @@ private val LightColors = lightColorScheme(
     scrim = Color.Black,
 )
 
-private val DarkColors = darkColorScheme(
+internal val DarkColors = darkColorScheme(
     primary = AccentDark,
     onPrimary = AccentOnDark,
     primaryContainer = AccentSoftDark,
