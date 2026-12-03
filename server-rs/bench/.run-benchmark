@@ -1,1 +1,2 @@
 benchmark trigger — push a change to this file to run the CI benchmark
+run 2 — fixed table format, census settle endpoint, RSS sampling out of the timed window
