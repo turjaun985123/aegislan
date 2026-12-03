@@ -718,6 +718,7 @@ HttpResponse Router::route(const HttpRequest& req,
         }
         if (path == "/assets/app.css") return handle_asset("/assets/app.css", req);
         if (path == "/assets/app.js") return handle_asset("/assets/app.js", req);
+        if (path.starts_with("/assets/fonts/")) return handle_asset(path, req);
         if (path == "/logo.svg") return handle_asset("/logo.svg", req);
         if (path == "/favicon.svg" || path == "/favicon.ico") {
             return handle_asset("/favicon.svg", req);

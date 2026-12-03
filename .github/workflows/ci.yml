@@ -41,6 +41,9 @@ jobs:
       - name: Check web assets are registered for embedding
         run: python3 tools/check_web_assets.py
 
+      - name: Verify embedded binary assets are byte-identical
+        run: python3 tools/test_web_assets.py
+
       - name: Integration probe
         run: make -C server integration
 
@@ -216,6 +219,9 @@ jobs:
 
       - name: Check web assets are registered for embedding
         run: python3 tools/check_web_assets.py
+
+      - name: Verify embedded binary assets are byte-identical
+        run: python3 tools/test_web_assets.py
 
       - name: Package binary
         run: |

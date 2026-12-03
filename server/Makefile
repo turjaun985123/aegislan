@@ -72,7 +72,7 @@ $(BUILD)/%.o: $(SRC_DIR)/%.cpp $(WEB_HDR)
 	@mkdir -p $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
-$(WEB_HDR): $(EMBED) $(wildcard $(WEB_DIR)/*)
+$(WEB_HDR): $(EMBED) $(shell find $(WEB_DIR) -type f 2>/dev/null)
 	@mkdir -p $(BUILD)
 	$(PYTHON) $(EMBED) --web $(WEB_DIR) --out $@
 
