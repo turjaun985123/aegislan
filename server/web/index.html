@@ -4,11 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark light">
-  <meta name="theme-color" content="#10151C">
+  <meta name="theme-color" content="#1D140D">
   <meta name="description" content="AegisLAN — a private, PIN-protected file vault for your local network.">
   <title>AegisLAN · Private LAN vault</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="preload" as="font" type="font/woff2" crossorigin href="/assets/fonts/fraunces.woff2">
+  <link rel="preload" as="font" type="font/woff2" crossorigin href="/assets/fonts/instrument-sans.woff2">
   <link rel="stylesheet" href="/assets/app.css">
 </head>
 <body>
@@ -19,7 +21,7 @@
         <img src="/logo.svg" alt="" width="38" height="38">
         <span class="brand-copy">
           <strong>AegisLAN</strong>
-          <span>private vault</span>
+          <span>the home shelf</span>
         </span>
       </a>
 
@@ -48,10 +50,8 @@
 
       <div class="sidebar-foot">
         <button class="server-pill" id="serverPill" type="button" title="Connection details">
-          <span class="live-dot" data-connection-dot></span>
           <span id="serverMode">balanced</span>
           <span class="server-conn" id="serverConn">Checking connection…</span>
-          <svg class="icon icon-sm" aria-hidden="true"><use href="#i-wifi"></use></svg>
         </button>
         <button class="qr-card" id="openQr" type="button">
           <span class="qr-mini" aria-hidden="true">
@@ -79,7 +79,7 @@
           <button class="icon-btn" id="themeToggle" type="button" title="Toggle theme" aria-label="Toggle color theme">
             <svg class="icon" aria-hidden="true"><use href="#i-moon"></use></svg>
           </button>
-          <button class="lock-btn" id="lockBtn" type="button">
+          <button class="lock-btn" id="lockBtn" type="button" aria-label="Lock or unlock the vault">
             <svg class="icon icon-sm" aria-hidden="true"><use href="#i-lock"></use></svg>
             <span id="lockLabel">Unlock</span>
           </button>
@@ -97,7 +97,6 @@
         </div>
         <section class="status-strip" id="statusStrip">
           <div class="status-main">
-            <span class="live-dot" data-connection-dot aria-hidden="true"></span>
             <div>
               <span class="eyebrow" id="connectionLabel">Checking connection…</span>
               <h1 id="pageTitle">Files</h1>

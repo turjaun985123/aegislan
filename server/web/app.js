@@ -244,7 +244,9 @@
     if (conn === "offline" && lastAnnouncedConn !== "offline") announce("Server unreachable");
     else if (conn === "online" && lastAnnouncedConn === "offline") announce("Reconnected");
     if (conn !== "checking") lastAnnouncedConn = conn;
-    const label = conn === "online" ? "Connected"
+    // Shelf: connection state is wording, never colour (no status dot in
+    // the markup anymore — connectionDots is simply empty).
+    const label = conn === "online" ? "Ready · Session secure"
       : conn === "checking" ? "Checking connection…" : "Server unreachable";
     if (el.connectionLabel) el.connectionLabel.textContent = label;
     if (el.serverConn) el.serverConn.textContent = label;
@@ -398,7 +400,7 @@
   function applyTheme() {
     document.documentElement.dataset.theme = state.theme;
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", state.theme === "dark" ? "#10151C" : "#F7F8FA");
+    if (meta) meta.setAttribute("content", state.theme === "dark" ? "#1D140D" : "#F6F0E4");
     const use = el.themeToggle.querySelector("use");
     if (use) use.setAttribute("href", state.theme === "dark" ? "#i-sun" : "#i-moon");
   }
@@ -674,6 +676,16 @@
     });
   }
 
+  /* Shelf folder cover: a fan of three flat plates on a ledge, centre
+     plate carrying the folder glyph. The list/search APIs return only the
+     current folder's entries, so a folder's child thumbnails are NOT
+     fetched (that would be one request per folder); the fan is built from
+     the folder entry itself. Real thumbnails appear where the API already
+     provides them: image entries in grid view use /api/file directly. */
+  function folderCover() {
+    return `<span class="cover-fan" aria-hidden="true"><span class="fan"><i class="fv"></i><i class="fv">${icon(icons.folder)}</i><i class="fv"></i></span><span class="ledge"></span></span>`;
+  }
+
   function entryRow(entry, index) {
     const kind = entry.kind || "file";
     const meta = entry.is_dir
@@ -688,7 +700,7 @@
     const checked = state.selected.has(entry.path);
     return `<div class="file-row${checked ? " is-selected" : ""}" role="button" tabindex="0" data-path="${esc(entry.path)}" data-dir="${entry.is_dir}" data-kind="${esc(kind)}" data-index="${index}">
       <input class="entry-check" type="checkbox" data-path="${esc(entry.path)}" ${checked ? "checked" : ""} aria-label="Select ${esc(entry.name)}">
-      <span class="file-icon kind-${esc(kind)}">${icon(icons[kind] || "i-file")}</span>
+      ${entry.is_dir ? folderCover() : `<span class="file-icon kind-${esc(kind)}">${icon(icons[kind] || "i-file")}</span>`}
       <span class="file-main">
         <span class="file-name" title="${esc(entry.name)}">${esc(entry.name)}</span>
         <span class="file-meta">${meta}</span>
@@ -703,7 +715,9 @@
     const kind = entry.kind || "file";
     // No server thumbnail endpoint exists: /api/file serves the full image.
     // loading="lazy" + async decoding keep the grid from blocking on them.
-    const thumb = kind === "image"
+    const thumb = entry.is_dir
+      ? folderCover()
+      : kind === "image"
       ? `<img loading="lazy" src="/api/file?path=${encodeURIComponent(entry.path)}" alt="" decoding="async">`
       : `<span class="file-icon kind-${esc(kind)}">${icon(icons[kind] || "i-file")}</span>`;
     const downloadBtn = entry.is_dir ? "" : `<button class="icon-btn" type="button" data-act="download" data-path="${esc(entry.path)}" title="Download" aria-label="Download ${esc(entry.name)}">${icon("i-download", "icon-sm")}</button>`;
