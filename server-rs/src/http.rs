@@ -587,10 +587,10 @@ pub fn parse_single_byte_range(header_val: &str, file_size: u64) -> Option<(u64,
         return Some((file_size - count, file_size - 1));
     }
     let start = parse_u64_strict(first).ok()?;
+    if start >= file_size {
+        return None;
+    }
     if last.is_empty() {
-        if start >= file_size {
-            return None;
-        }
         return Some((start, file_size - 1));
     }
     let end = parse_u64_strict(last).ok()?;

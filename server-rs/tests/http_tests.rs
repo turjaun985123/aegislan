@@ -128,6 +128,7 @@ fn range_parser_rules() {
     assert_eq!(parse_single_byte_range("bytes=0-99", 10), Some((0, 9)));
     assert_eq!(parse_single_byte_range("bytes=-0", 10), None);
     assert_eq!(parse_single_byte_range("bytes=10-", 10), None);
+    assert_eq!(parse_single_byte_range("bytes=100-200", 10), None);
     assert_eq!(parse_single_byte_range("bytes=5-2", 10), None);
     assert_eq!(parse_single_byte_range("bytes=0-1,3-4", 10), None);
     assert_eq!(parse_single_byte_range("items=0-1", 10), None);
