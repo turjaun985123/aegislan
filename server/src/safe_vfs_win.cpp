@@ -265,7 +265,7 @@ struct NtOpenResult {
 
     NtIoStatusBlock iosb{};
     HANDLE raw = nullptr;
-    const NtStatus status = ::NtCreateFile(
+    const NtStatus status = NtCreateFile(
         &raw, access, &oa, &iosb, nullptr, FILE_ATTRIBUTE_NORMAL, kShareAll,
         disposition, options | kFileSynchronousIoNonalert, nullptr, 0);
     NtOpenResult out;
@@ -295,18 +295,18 @@ struct WinStat {
 [[nodiscard]] bool query_stat(HANDLE handle, WinStat& out) {
     NtIoStatusBlock iosb{};
     NtFileBasicInformation basic{};
-    if (::NtQueryInformationFile(handle, &iosb, &basic, sizeof(basic),
+    if (NtQueryInformationFile(handle, &iosb, &basic, sizeof(basic),
                                  kFileBasicInformation) != kStatusSuccess) {
         return false;
     }
     NtFileStandardInformation standard{};
-    if (::NtQueryInformationFile(handle, &iosb, &standard, sizeof(standard),
+    if (NtQueryInformationFile(handle, &iosb, &standard, sizeof(standard),
                                  kFileStandardInformation) != kStatusSuccess) {
         return false;
     }
     NtFileAttributeTagInformation tag{};
     ULONG attrs = basic.FileAttributes;
-    if (::NtQueryInformationFile(handle, &iosb, &tag, sizeof(tag),
+    if (NtQueryInformationFile(handle, &iosb, &tag, sizeof(tag),
                                  kFileAttributeTagInformation) == kStatusSuccess) {
         attrs = tag.FileAttributes;
     }
@@ -349,7 +349,7 @@ struct WinStat {
     bool restart = true;
     while (true) {
         NtIoStatusBlock iosb{};
-        const NtStatus status = ::NtQueryDirectoryFile(
+        const NtStatus status = NtQueryDirectoryFile(
             dir, nullptr, nullptr, nullptr, &iosb, buffer.data(),
             static_cast<ULONG>(buffer.size()), kFileNamesInformation, FALSE,
             nullptr, restart ? TRUE : FALSE);
@@ -381,7 +381,7 @@ struct WinStat {
     NtFileDispositionInformation disp{};
     disp.DeleteFile = TRUE;
     NtIoStatusBlock iosb{};
-    return ::NtSetInformationFile(handle, &iosb, &disp, sizeof(disp),
+    return NtSetInformationFile(handle, &iosb, &disp, sizeof(disp),
                                   kFileDispositionInformation) == kStatusSuccess;
 }
 
@@ -436,7 +436,7 @@ struct WinStat {
     const ULONG total = static_cast<ULONG>(
         offsetof(RenameInfo, FileName) + info.FileNameLength);
     NtIoStatusBlock iosb{};
-    const NtStatus status = ::NtSetInformationFile(handle, &iosb, &info, total,
+    const NtStatus status = NtSetInformationFile(handle, &iosb, &info, total,
                                                    kFileRenameInformation);
     if (status != kStatusSuccess) {
         return std::unexpected(map_nt(status, context));
