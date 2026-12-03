@@ -64,8 +64,10 @@ class ConnectLayoutGuardTest {
     @Test
     fun statusBarInsetsFrameTheScrollArea() {
         val source = connectSource()
+        // Both needles carry their call parens so the import lines
+        // (which name the same functions without them) cannot match.
         val insets = source.indexOf(".statusBarsPadding()")
-        val scroll = source.indexOf(".verticalScroll")
+        val scroll = source.indexOf(".verticalScroll(")
         assertTrue("ConnectScreen must apply statusBarsPadding", insets >= 0)
         assertTrue("ConnectScreen must scroll its content", scroll >= 0)
         assertTrue(
@@ -95,7 +97,9 @@ class ConnectLayoutGuardTest {
             "The Connect error banner must not use the errorContainer " +
                 "fill (candy pink in the light scheme): Shelf errors sit " +
                 "on the plain surface with ink text and a clay icon.",
-            source.contains("errorContainer"),
+            // The colour-scheme access is the usage; the bare word can
+            // legitimately appear in comments explaining the change.
+            source.contains("colorScheme.errorContainer"),
         )
     }
 }
