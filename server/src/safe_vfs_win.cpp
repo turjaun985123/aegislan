@@ -42,6 +42,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <string>
 #include <utility>
@@ -490,10 +491,22 @@ Result<SafeVfs> SafeVfs::create(const std::filesystem::path& root_dir, bool allo
         name = canon_str;
     }
     SafeVfs vfs(std::move(fd), canon_str, std::move(name), allow_hidden);
-    size_t swept = 0;
-    vfs.sweep_staging_locked(vfs.root_fd_, 0, swept);
-    vfs.swept_staging_count_ = swept;
+    // The staging sweep is NOT run here (v2.2.2, same as the POSIX
+    // backend): it walks the whole vault and blocked startup on large
+    // vaults. main() calls sweep_staging() on a background thread.
     return vfs;
+}
+
+// Background orphan cleanup (see the header note in safe_vfs.hpp). The
+// staleness horizon is expressed in epoch milliseconds to match WinStat.
+size_t SafeVfs::sweep_staging() {
+    size_t swept = 0;
+    const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::system_clock::now().time_since_epoch())
+                               .count();
+    sweep_staging_locked(root_fd_, 0, swept, now_ms - 60'000);
+    swept_staging_count_ = swept;
+    return swept;
 }
 
 // ------------------------------------------------------------ dir chains
@@ -537,7 +550,8 @@ Result<UniqueFd> SafeVfs::open_dir_chain(std::span<const std::string> segments) 
 
 // ----------------------------------------------------------------- sweep
 
-void SafeVfs::sweep_staging_locked(const UniqueFd& dir_fd, int depth, size_t& swept) const {
+void SafeVfs::sweep_staging_locked(const UniqueFd& dir_fd, int depth, size_t& swept,
+                                   int64_t stale_before) const {
     if (depth > static_cast<int>(kMaxPathDepth)) {
         return;
     }
@@ -550,7 +564,8 @@ void SafeVfs::sweep_staging_locked(const UniqueFd& dir_fd, int depth, size_t& sw
         if (!wide_to_utf8(wname, name)) continue;
         auto st = stat_relative(dir_fd.get(), name, "sweep");
         if (!st) continue;
-        if (!st->is_dir && !st->is_reparse && is_internal_temp_name(name)) {
+        if (!st->is_dir && !st->is_reparse && is_internal_temp_name(name) &&
+            st->modified_ms <= stale_before) {
             if (delete_relative(dir_fd.get(), name, false, "sweep")) {
                 ++swept;
             }
@@ -567,7 +582,7 @@ void SafeVfs::sweep_staging_locked(const UniqueFd& dir_fd, int depth, size_t& sw
                                        kFileDirectoryFile | kFileOpenReparsePoint |
                                            kFileOpenForBackupIntent);
         if (opened.status == kStatusSuccess) {
-            sweep_staging_locked(opened.handle, depth + 1, swept);
+            sweep_staging_locked(opened.handle, depth + 1, swept, stale_before);
         }
     }
 }

@@ -212,7 +212,7 @@ All JSON endpoints live under `/api`. Reads use the session cookie or `Authoriza
 | `GET` | `/api/logs?limit=100` | Recent audit entries |
 | `POST` | `/api/pair` | Redeem a single-use QR pairing ticket for a session |
 | `POST` | `/api/pair/ticket` | Mint a pairing payload (authenticated) |
-| `GET` | `/api/qr.svg` | Server-address QR as SVG (legacy, URL only) |
+| `GET` | `/api/qr.svg` | QR as SVG: pairing code for authenticated viewers, server-address (URL only) otherwise |
 
 Full request/response examples are in [API.md](API.md).
 

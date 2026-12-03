@@ -46,6 +46,8 @@ AUTH="Authorization: Bearer $TOKEN"
 
 Returns mode, URLs, limits and a cached vault summary. `instance_id` is the server's per-startup identity (32 lowercase hex characters, regenerated on every start, never masked — even for unauthenticated callers in `locked` mode); `sid` is its first 8 characters and identifies this server in pairing payloads and the UDP discovery response. Clients use `sid` for wrong-server detection before redeeming a pairing ticket, and an `instance_id` change between probes means the server restarted.
 
+Since v2.2.2 the vault summary is computed in the background (at startup and on first request) and never blocks this endpoint: while the first census is still walking, the response carries `"summary_pending": true` and `"summary": null`; once it lands, `summary_pending` is `false` and `summary` holds the counts. A stale census is served while a refresh runs in the background. Clients should render a placeholder — not `0` — while `summary_pending` is true, and re-read `/api/info` to pick up the finished census.
+
 ```json
 {
   "ok": true,
@@ -93,13 +95,13 @@ aegislan://pair?v=1&url=<pct-encoded base URL>&t=<ticket>&sid=<sid>[&n=<name>]
 - `t` is the ticket: 22-character base64url (no padding) encoding 16 CSPRNG bytes. It is never the PIN and never a session token.
 - `sid` is 8 lowercase hex characters — the first 8 characters of the server's `instance_id` (see `GET /api/info`).
 - `n` is an optional, untrusted display name (≤ 20 bytes), dropped first if the payload would exceed the QR encoder's 134-byte budget. If the payload still does not fit (e.g. a long IPv6 URL), the server falls back to a legacy URL-only QR rather than failing.
-- **Legacy fallback:** a bare `http(s)://…` payload (as served by `GET /api/qr.svg` and printed by older servers) contains no ticket; clients treat it as "fill in the server URL, then ask for the PIN". A ticket is never accepted via a URL query string on any HTTP endpoint.
+- **Legacy fallback:** a bare `http(s)://…` payload (as served by `GET /api/qr.svg` to *unauthenticated* viewers and printed by older servers) contains no ticket; clients treat it as "fill in the server URL, then ask for the PIN". A ticket is never accepted via a URL query string on any HTTP endpoint.
 
 Client flow: parse the payload → `GET /api/info` pre-check (if its `sid` differs from the payload's, abort with "this QR code belongs to a different server" and do **not** send the ticket) → `POST /api/pair` → store the returned token like a PIN login → re-check `instance_id` after pairing. The ticket itself is never persisted on the client.
 
 #### `POST /api/pair/ticket`
 
-Authenticated mint: creates a fresh ticket and returns the complete QR payload for a "pair a device" surface. Requires a session token (and the `X-AegisLAN: 1` CSRF header, like every mutating request). Unauthenticated requests get `401`. At most 4 tickets are live at once; minting beyond the cap evicts the oldest. (The server also mints a ticket itself for the terminal QR printed at startup; tickets are never served from an unauthenticated endpoint — `/api/qr.svg` stays URL-only.)
+Authenticated mint: creates a fresh ticket and returns the complete QR payload for a "pair a device" surface. Requires a session token (and the `X-AegisLAN: 1` CSRF header, like every mutating request). Unauthenticated requests get `401`. At most 4 tickets are live at once; minting beyond the cap evicts the oldest. (The server also mints tickets itself for the terminal QR: since v2.2.2 a fresh terminal code is printed every 240 s, because a ticket expires after 300 s and is single-use. `GET /api/qr.svg` encodes a pairing payload only for authenticated requests and stays URL-only for anonymous ones — tickets are never minted for unauthenticated HTTP requests.)
 
 ```bash
 curl -sS -X POST http://192.168.1.20:8080/api/pair/ticket \
@@ -291,7 +293,7 @@ Returns up to 200 recent audit entries (newest first).
 
 ### `GET /api/qr.svg`
 
-Returns an SVG QR code containing the primary LAN URL (`image/svg+xml`, `Cache-Control: no-store`).
+Returns an SVG QR code (`image/svg+xml`, `Cache-Control: no-store`). For an **authenticated** request (session cookie or bearer token) the QR encodes a fresh v1 pairing payload — scanning it with the Android app signs in automatically. For an **unauthenticated** request it encodes only the primary LAN URL (legacy behaviour; the app will ask for the PIN). Changed in v2.2.2: before, the QR was URL-only for everyone, so app scans of the web QR could never auto-pair.
 
 ## Status and error codes
 

@@ -80,8 +80,8 @@ aegislan://pair?v=1&url=<pct-encoded base URL>&t=<ticket>&sid=<sid>[&n=<name ≤
 | --- | --- |
 | `POST /api/pair/ticket` | Authenticated only. Mints a ticket and returns the full payload + `expires_in: 300`. The only HTTP mint path. |
 | `POST /api/pair` | Redeems `{ticket, sid}` (with `X-AegisLAN: 1`) for a normal session token + cookie. Errors: `PAIR_TICKET_INVALID` (unknown/expired/consumed — indistinguishable), `SERVER_MISMATCH`, `RATE_LIMITED` (429), `AUTH_UNAVAILABLE` (503, CSPRNG failure). |
-| `GET /api/qr.svg` | Legacy, unauthenticated: serves a URL-only QR. Ticket QRs are never served unauthenticated. |
-| Terminal QR | Minted by the server itself at startup in `main.cpp` via `Router::build_pair_payload()`. |
+| `GET /api/qr.svg` | Authenticated viewers get a pairing-payload QR (v2.2.2); unauthenticated viewers get a URL-only QR. Ticket QRs are never served unauthenticated. |
+| Terminal QR | Minted by the server itself in `main.cpp` via `Router::build_pair_payload()`; reprinted with a fresh ticket every 240 s while the server runs (v2.2.2), since a ticket dies after 300 s and one use. |
 
 ### Lifecycle
 
@@ -181,8 +181,15 @@ CSRF gate plus Origin/`Sec-Fetch-Site` checks, per-IP rate limiting, and
 strict CSP; fail-closed CSPRNG everywhere (server refuses to start, auth
 returns 503 — no fallback); hash-keyed sessions and pairing tickets;
 atomic staged uploads with a 409-on-existing overwrite policy and a
-startup staging sweep; active content served as attachments. Transport is
+background staging sweep; active content served as attachments. Transport is
 plain HTTP by design — the trust boundary is the LAN.
+
+Startup never walks the vault (v2.2.2): `SafeVfs::create()` only opens the
+root, and both whole-vault walks — the staging sweep and the `/api/info`
+census — run on background threads once the listener is up (the sweep also
+skips staging files younger than a minute, so it cannot delete a live
+upload's staging file). `/api/info` reports `summary_pending` until the
+first census lands instead of blocking on the walk.
 
 ## Windows port (v2.2.0)
 

@@ -19,9 +19,14 @@ data class ServerInfo(
     val instanceId: String,
     val sid: String,
     val uploadLimit: Long,
-    val files: Long,
-    val dirs: Long,
-    val bytes: Long,
+    // Null while the server's first vault census is still running in the
+    // background (v2.2.2: /api/info reports summary=null +
+    // summary_pending=true instead of blocking on the walk). The UI shows
+    // a placeholder rather than a wrong "0".
+    val files: Long?,
+    val dirs: Long?,
+    val bytes: Long?,
+    val summaryPending: Boolean,
     val urls: List<String>,
 ) {
     val modeLabel: String
@@ -58,9 +63,10 @@ data class ServerInfo(
                 instanceId = json.optString("instance_id", ""),
                 sid = json.optString("sid", ""),
                 uploadLimit = json.optLong("upload_limit", 0L),
-                files = summary?.optLong("files", 0L) ?: 0L,
-                dirs = summary?.optLong("dirs", 0L) ?: 0L,
-                bytes = summary?.optLong("bytes", 0L) ?: 0L,
+                files = summary?.optLong("files"),
+                dirs = summary?.optLong("dirs"),
+                bytes = summary?.optLong("bytes"),
+                summaryPending = json.optBoolean("summary_pending", false),
                 urls = urls,
             )
         }

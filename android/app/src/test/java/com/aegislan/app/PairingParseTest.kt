@@ -30,6 +30,25 @@ class PairingParseTest {
     }
 
     @Test
+    fun pairPayloadUsesUrlNotDisplayName() {
+        // v2.2.2 field case: the server's hostname is literally "localhost"
+        // while its primary URL is a LAN IP. The display name must never be
+        // mistaken for the address; the sid travels untouched for the
+        // wrong-server pre-check.
+        val raw = "aegislan://pair?v=1&url=http%3A%2F%2F192.168.0.101%3A8080" +
+            "&t=$ticket&sid=89abcdef&n=localhost"
+        assertEquals(
+            ScanResult.Pair(
+                url = "http://192.168.0.101:8080",
+                ticket = ticket,
+                sid = "89abcdef",
+                name = "localhost",
+            ),
+            parseScan(raw),
+        )
+    }
+
+    @Test
     fun percentEncodedUrlDecodes() {
         val raw = "aegislan://pair?v=1&url=https%3A%2F%2Fexample.local%3A8443%2F" +
             "&t=$ticket&sid=deadbeef"

@@ -240,6 +240,36 @@ ok "activity log"
 expect_status 200 "$BASE/api/qr.svg"
 grep -q '<svg' "$BODY" || fail "QR endpoint did not return SVG"
 ok "QR SVG"
+cp "$BODY" "$WORK/qr-anon.svg"
+
+# --- v2.2.2: the web QR must carry a pairing payload for an authenticated
+# viewer (before the fix it always encoded the bare URL, so the Android app
+# treated it as a legacy code and never auto-signed-in). Anonymous requests
+# must still get the bare-URL QR: tickets are never minted anonymously. ---
+expect_status 200 -H "$AUTH" "$BASE/api/qr.svg"
+cp "$BODY" "$WORK/qr-auth.svg"
+if cmp -s "$WORK/qr-anon.svg" "$WORK/qr-auth.svg"; then
+    fail "authenticated qr.svg is identical to the anonymous one (bare-URL QR)"
+fi
+python3 - "$WORK/qr-anon.svg" "$WORK/qr-auth.svg" <<'PY'
+import re, sys
+def dim(path):
+    m = re.search(r'viewBox="0 0 (\d+)', open(path).read())
+    assert m, "no viewBox in " + path
+    return int(m.group(1))
+anon, auth = dim(sys.argv[1]), dim(sys.argv[2])
+assert auth > anon, f"pairing-payload QR should be denser: auth {auth} <= anon {anon}"
+PY
+ok "authenticated qr.svg carries a (denser) pairing payload; anonymous stays bare-URL"
+
+# Two successive mints must produce different payloads (fresh ticket each
+# time — the property the terminal QR rotation relies on).
+expect_status 200 -X POST "$BASE/api/pair/ticket" -H "$AUTH" -H 'X-AegisLAN: 1'
+PAYLOAD_A="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["payload"])' "$BODY")"
+expect_status 200 -X POST "$BASE/api/pair/ticket" -H "$AUTH" -H 'X-AegisLAN: 1'
+PAYLOAD_B="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["payload"])' "$BODY")"
+[[ "$PAYLOAD_A" != "$PAYLOAD_B" ]] || fail "two pair mints returned the same payload"
+ok "successive pair mints produce fresh payloads"
 
 expect_status 200 "$BASE/"
 grep -q 'AegisLAN' "$BODY" || fail "index page missing app shell"
@@ -369,6 +399,74 @@ ok "re-auth with PIN after restart issued a token"
 
 expect_status 200 -H "Authorization: Bearer $NEW_TOKEN" "$BASE/api/info"
 ok "new token works after restart (server fully functional)"
+
+# --- v2.2.2 regression: startup + first response on a LARGE vault.
+# Field report: with ~18.5k files the server "took very long" to start
+# (PC and Termux). The boot path used to walk the whole vault twice (the
+# create() staging sweep, then a mutex-held census on the first /api/info).
+# Both walks are background work now: health and info must answer fast,
+# and the census must land in the background with exact counts. ---
+BIGWORK="$WORK/bigvault"
+BIGPORT="$(python3 - <<'PY'
+import socket
+s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()
+PY
+)"
+mkdir -p "$BIGWORK"
+python3 - "$BIGWORK" <<'PY'
+import os, sys
+root = sys.argv[1]
+seed = os.path.join(root, "seed.bin")
+with open(seed, "wb") as f:
+    f.write(b"x" * 64)
+folders, per = 300, 60  # 18,000 files + seed
+for i in range(folders):
+    d = os.path.join(root, f"f{i}")
+    os.mkdir(d)
+    for j in range(per):
+        os.link(seed, os.path.join(d, f"file{j}.bin"))
+os.unlink(seed)
+PY
+BIGBASE="http://127.0.0.1:$BIGPORT"
+( cd "$BIGWORK" && exec "$BIN" --port "$BIGPORT" --pin 123456 --no-discovery --no-qr --no-banner --quiet ) \
+    >>"$LOG" 2>&1 &
+BIGPID=$!
+START_S="$(date +%s)"
+ready=0
+for _ in $(seq 1 200); do
+    if curl -fsS --max-time 1 "$BIGBASE/api/health" >/dev/null 2>&1; then ready=1; break; fi
+    sleep 0.1
+done
+HEALTH_S="$(( $(date +%s) - START_S ))"
+[[ "$ready" == 1 ]] || fail "large-vault server did not start"
+[[ "$HEALTH_S" -lt 10 ]] || fail "large-vault health took ${HEALTH_S}s (boot path must not walk the vault)"
+ok "large vault (18k files): health after ${HEALTH_S}s"
+
+INFO_START="$(date +%s)"
+curl -fsS --max-time 10 "$BIGBASE/api/info" >"$BODY" || fail "large-vault first /api/info failed"
+INFO_S="$(( $(date +%s) - INFO_START ))"
+[[ "$INFO_S" -lt 10 ]] || fail "large-vault first /api/info took ${INFO_S}s (census must not block the request)"
+ok "large vault: first /api/info answered in ${INFO_S}s (summary may still be pending)"
+
+summary_ok=0
+for _ in $(seq 1 120); do
+    curl -fsS --max-time 5 "$BIGBASE/api/info" >"$BODY" 2>/dev/null || fail "large-vault /api/info poll failed"
+    if python3 - "$BODY" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d.get("summary_pending") is False, "still pending"
+s = d["summary"]
+assert s["files"] == 18000, f"files={s['files']}"
+assert s["dirs"] == 300, f"dirs={s['dirs']}"
+assert s["bytes"] == 18000 * 64, f"bytes={s['bytes']}"
+PY
+    then summary_ok=1; break; fi
+    sleep 0.5
+done
+[[ "$summary_ok" == 1 ]] || fail "large-vault census never landed with exact counts"
+ok "large vault: background census landed with exact counts (18000 files / 300 dirs)"
+kill "$BIGPID" 2>/dev/null || true
+wait "$BIGPID" 2>/dev/null || true
 
 echo
 echo "integration probe passed"

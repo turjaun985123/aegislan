@@ -354,9 +354,13 @@ void test_vfs() {
     std::filesystem::remove_all(root, ec);
 }
 
-// W8 Seat C: staging sweep on SafeVfs::create. A leftover staging file
-// (kTmpPrefix ".aegislan_tmp_" in safe_vfs.cpp) planted in a subdirectory
-// must be removed when the vault is (re-)opened, while normal files remain.
+// W8 Seat C + v2.2.2: staging sweep via SafeVfs::sweep_staging(). A
+// leftover staging file (kTmpPrefix ".aegislan_tmp_" in safe_vfs.cpp)
+// planted in a subdirectory must be removed by the sweep, while normal
+// files remain. Since v2.2.2 the sweep no longer runs inside create()
+// (it walks the whole vault and blocked startup on large vaults), and it
+// only removes staging files untouched for over a minute, so a live
+// upload's staging file is never swept from under it.
 void test_staging_sweep() {
     using aegislan::SafeVfs;
 
@@ -368,12 +372,27 @@ void test_staging_sweep() {
     std::filesystem::create_directories(root / "Sub", ec);
     CHECK(!ec);
     write_file(root / "Sub" / ".aegislan_tmp_deadbeef", "partial upload");
+    write_file(root / "Sub" / ".aegislan_tmp_fresh", "upload in flight");
     write_file(root / "Sub" / "keep.txt", "keep me");
     write_file(root / "top.txt", "top level");
 
     auto vfs_result = SafeVfs::create(root, false);
     CHECK(vfs_result.has_value());
+    // create() alone must not sweep any more (startup stays fast).
+    CHECK(std::filesystem::exists(root / "Sub" / ".aegislan_tmp_deadbeef"));
+    if (vfs_result) {
+        // Age the orphaned file past the staleness horizon, then sweep.
+        const auto old_time = std::filesystem::file_time_type::clock::now() -
+                              std::chrono::minutes(5);
+        std::filesystem::last_write_time(root / "Sub" / ".aegislan_tmp_deadbeef",
+                                         old_time, ec);
+        CHECK(!ec);
+        CHECK(vfs_result->sweep_staging() == 1);
+        CHECK(vfs_result->swept_staging_files() == 1);
+    }
     CHECK(!std::filesystem::exists(root / "Sub" / ".aegislan_tmp_deadbeef"));
+    // The fresh staging file (a live upload, in sweep terms) survives.
+    CHECK(std::filesystem::exists(root / "Sub" / ".aegislan_tmp_fresh"));
     CHECK(std::filesystem::exists(root / "Sub" / "keep.txt"));
     CHECK(read_file(root / "Sub" / "keep.txt") == "keep me");
     CHECK(std::filesystem::exists(root / "top.txt"));

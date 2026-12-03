@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cerrno>
 #include <cstring>
+#include <ctime>
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -254,13 +255,23 @@ Result<SafeVfs> SafeVfs::create(const std::filesystem::path& root_dir, bool allo
         name = canon_str;
     }
     SafeVfs vfs(std::move(fd), canon_str, std::move(name), allow_hidden);
-    // W8-1: sweep orphaned staging files left behind by crashed uploads.
-    // The VFS has no logger access, so the count is exposed via
-    // swept_staging_files() for the caller/server to log.
-    size_t swept = 0;
-    vfs.sweep_staging_locked(vfs.root_fd_, 0, swept);
-    vfs.swept_staging_count_ = swept;
+    // W8-1: the orphaned-staging sweep is NOT run here any more (v2.2.2):
+    // it recursively walks the whole vault, which blocked startup on large
+    // vaults. main() calls sweep_staging() on a background thread after the
+    // listener is up; the count is exposed via swept_staging_files().
     return vfs;
+}
+
+// Background orphan cleanup (see the header note). Runs the recursive sweep
+// with a 60-second staleness horizon: a staging file younger than that may
+// belong to an upload in flight right now and is left alone; anything older
+// can only be the residue of a crashed or killed process.
+size_t SafeVfs::sweep_staging() {
+    size_t swept = 0;
+    const int64_t stale_before = static_cast<int64_t>(std::time(nullptr)) - 60;
+    sweep_staging_locked(root_fd_, 0, swept, stale_before);
+    swept_staging_count_ = swept;
+    return swept;
 }
 
 // W8-1: fd-relative recursive sweep. Only regular files whose name starts
@@ -270,7 +281,8 @@ Result<SafeVfs> SafeVfs::create(const std::filesystem::path& root_dir, bool allo
 // Depth-bounded by kMaxPathDepth. Best-effort: individual failures are
 // ignored — a leftover staging file is harmless (listings hide the prefix
 // and path validation rejects it).
-void SafeVfs::sweep_staging_locked(const UniqueFd& dir_fd, int depth, size_t& swept) const {
+void SafeVfs::sweep_staging_locked(const UniqueFd& dir_fd, int depth, size_t& swept,
+                                   int64_t stale_before) const {
     if (depth > static_cast<int>(kMaxPathDepth)) {
         return;
     }
@@ -299,7 +311,8 @@ void SafeVfs::sweep_staging_locked(const UniqueFd& dir_fd, int depth, size_t& sw
         if (::fstatat(dir_fd.get(), ent->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
             continue;
         }
-        if (S_ISREG(st.st_mode) && is_internal_temp_name(name)) {
+        if (S_ISREG(st.st_mode) && is_internal_temp_name(name) &&
+            static_cast<int64_t>(st.st_mtime) <= stale_before) {
             if (::unlinkat(dir_fd.get(), ent->d_name, 0) == 0) {
                 ++swept;
             }
@@ -313,7 +326,7 @@ void SafeVfs::sweep_staging_locked(const UniqueFd& dir_fd, int depth, size_t& sw
         UniqueFd sub_fd(::openat(dir_fd.get(), sub.c_str(),
                                  O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
         if (sub_fd.valid()) {
-            sweep_staging_locked(sub_fd, depth + 1, swept);
+            sweep_staging_locked(sub_fd, depth + 1, swept, stale_before);
         }
     }
 }

@@ -1288,7 +1288,7 @@
       body: `<div class="qr-modal">
           <img src="/api/qr.svg" alt="QR code linking to ${esc(url)}" width="220" height="220">
           <div class="qr-url"><span>${esc(url)}</span><button class="icon-btn icon-btn-xs" type="button" id="copyUrl" title="Copy" aria-label="Copy URL">${icon("i-copy", "icon-xs")}</button></div>
-          <p class="qr-note">The QR contains the server's primary LAN address. If it does not open, use one of the addresses shown in the server terminal.</p>
+          <p class="qr-note">When this session is unlocked, the QR is a one-time pairing code: scanning it with the AegisLAN app signs that device in automatically. Before unlock it contains just the server's address, and the app will ask for the PIN. Pairing codes expire after 5 minutes — reopen this dialog for a fresh one.</p>
         </div>`,
     });
     $("#copyUrl", el.modalRoot)?.addEventListener("click", async () => {

@@ -9,8 +9,10 @@
 #include "safe_vfs.hpp"
 
 #include <chrono>
+#include <condition_variable>
 #include <mutex>
 #include <optional>
+#include <thread>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -27,6 +29,11 @@ public:
            ServerStats& stats,
            std::vector<LanInterface> interfaces,
            std::string hostname);
+    ~Router();
+
+    // Blocking census for the startup housekeeping thread: computes (or
+    // waits for the in-flight background computation) off the request path.
+    void warm_summary() const;
 
     // client_fd is required only for streaming uploads.
     [[nodiscard]] HttpResponse handle(const HttpRequest& req,
@@ -102,7 +109,7 @@ private:
     [[nodiscard]] HttpResponse handle_delete(const HttpRequest& req, std::string_view client_ip,
                                              const RequestContext& ctx);
     [[nodiscard]] HttpResponse handle_logs(const HttpRequest& req, const RequestContext& ctx);
-    [[nodiscard]] HttpResponse handle_qr(const HttpRequest& req);
+    [[nodiscard]] HttpResponse handle_qr(const HttpRequest& req, const RequestContext& ctx);
     [[nodiscard]] HttpResponse handle_asset(std::string_view path, const HttpRequest& req);
     [[nodiscard]] HttpResponse handle_not_found(const HttpRequest& req);
 
@@ -114,11 +121,18 @@ private:
     [[nodiscard]] bool require_read(const RequestContext& ctx, HttpResponse& out) const;
     [[nodiscard]] bool require_write(const RequestContext& ctx, HttpResponse& out) const;
 
+    // Caller must hold summary_mutex_. No-op while a census is in flight.
+    void start_summary_worker_locked() const;
     [[nodiscard]] std::optional<std::string> query_path(const HttpRequest& req,
                                                         std::string_view fallback) const;
     [[nodiscard]] std::string entry_json(const FileEntry& entry) const;
     [[nodiscard]] static std::string file_kind(const FileEntry& entry);
+    // Vault census (v2.2.2): the full-vault walk NEVER runs on a request
+    // path any more. cached_summary() returns the last completed census
+    // (possibly stale; a background refresh is triggered when it ages out)
+    // and reports summary_pending() == true until the first census lands.
     [[nodiscard]] FolderSummary cached_summary() const;
+    [[nodiscard]] bool summary_pending() const;
     [[nodiscard]] bool is_allowed_host(std::string_view host) const;
     [[nodiscard]] static std::string content_disposition(std::string_view filename,
                                                          bool attachment);
@@ -141,8 +155,11 @@ private:
     std::string instance_id_;
 
     mutable std::mutex summary_mutex_;
+    mutable std::condition_variable summary_cv_;
     mutable std::optional<FolderSummary> summary_cache_;
     mutable std::chrono::steady_clock::time_point summary_cached_at_{};
+    mutable bool summary_computing_{false};
+    mutable std::thread summary_worker_;
 
     mutable std::mutex rate_mutex_;
     struct RateBucket {

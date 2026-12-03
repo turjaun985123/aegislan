@@ -707,7 +707,7 @@ HttpResponse Router::route(const HttpRequest& req,
             if (!method_is(req, "GET") && !method_is(req, "HEAD")) {
                 return json_error(405, "METHOD_NOT_ALLOWED", "Use GET");
             }
-            return handle_qr(req);
+            return handle_qr(req, ctx);
         }
         return json_error(404, "NOT_FOUND", "Unknown API endpoint");
     }
@@ -744,6 +744,42 @@ std::optional<std::string> Router::query_path(const HttpRequest& req,
     return trim_path(path);
 }
 
+Router::~Router() {
+    // The census worker touches vfs_ and the summary members; it must be
+    // fully stopped before any member is destroyed. The walk is bounded
+    // (20k entries), so this join is bounded too.
+    if (summary_worker_.joinable()) {
+        summary_worker_.join();
+    }
+}
+
+// Starts the background census if none is running. Caller must hold
+// summary_mutex_. The worker walks WITHOUT the lock and only takes it to
+// publish the result, so request paths never block on the walk (v2.2.2:
+// previously cached_summary() held the mutex across the entire walk, so
+// the first /api/info on a large vault — and every 60 s cache refresh —
+// stalled every client for the full duration of a 20k-entry census).
+void Router::start_summary_worker_locked() const {
+    if (summary_computing_) return;
+    if (summary_worker_.joinable()) {
+        // The previous worker has already published (it clears
+        // summary_computing_ under this same lock before exiting), so this
+        // join cannot deadlock.
+        summary_worker_.join();
+    }
+    summary_computing_ = true;
+    summary_worker_ = std::thread([this] {
+        FolderSummary summary = vfs_.compute_summary(20000);
+        {
+            std::lock_guard lock(summary_mutex_);
+            summary_cache_ = summary;
+            summary_cached_at_ = std::chrono::steady_clock::now();
+            summary_computing_ = false;
+        }
+        summary_cv_.notify_all();
+    });
+}
+
 FolderSummary Router::cached_summary() const {
     std::lock_guard lock(summary_mutex_);
     const auto now = std::chrono::steady_clock::now();
@@ -751,10 +787,27 @@ FolderSummary Router::cached_summary() const {
         std::chrono::duration_cast<std::chrono::seconds>(now - summary_cached_at_).count() < 60) {
         return *summary_cache_;
     }
-    FolderSummary summary = vfs_.compute_summary(20000);
-    summary_cache_ = summary;
-    summary_cached_at_ = now;
-    return summary;
+    // Stale or missing: kick off a background refresh and serve what we
+    // have (the last census, or an empty placeholder while the first one
+    // is still walking — summary_pending() tells the caller which).
+    start_summary_worker_locked();
+    return summary_cache_.value_or(FolderSummary{});
+}
+
+bool Router::summary_pending() const {
+    std::lock_guard lock(summary_mutex_);
+    return !summary_cache_.has_value();
+}
+
+void Router::warm_summary() const {
+    std::unique_lock lock(summary_mutex_);
+    const auto now = std::chrono::steady_clock::now();
+    if (summary_cache_.has_value() &&
+        std::chrono::duration_cast<std::chrono::seconds>(now - summary_cached_at_).count() < 60) {
+        return;
+    }
+    start_summary_worker_locked();
+    summary_cv_.wait(lock, [this] { return !summary_computing_; });
 }
 
 std::string Router::file_kind(const FileEntry& entry) {
@@ -800,8 +853,10 @@ HttpResponse Router::handle_info(const HttpRequest& req, const RequestContext& c
     (void)req;
     const bool locked_view = auth_.requires_read_auth() && !ctx.authenticated;
     FolderSummary summary;
+    bool pending = false;
     if (!locked_view) {
         summary = cached_summary();
+        pending = summary_pending();
     }
 
     std::ostringstream oss;
@@ -829,10 +884,18 @@ HttpResponse Router::handle_info(const HttpRequest& req, const RequestContext& c
         << std::chrono::duration_cast<std::chrono::seconds>(
                std::chrono::steady_clock::now() - stats_.started_at)
                .count()
-        << ",\"summary\":{\"files\":" << summary.files
-        << ",\"dirs\":" << summary.dirs
-        << ",\"bytes\":" << summary.total_bytes
-        << ",\"truncated\":" << (summary.truncated ? "true" : "false") << '}'
+        << ",\"summary_pending\":" << (pending ? "true" : "false");
+    if (pending) {
+        // No census has completed yet: null (not zeros) so clients can show
+        // a placeholder instead of a wrong "0 files" (v2.2.2).
+        oss << ",\"summary\":null";
+    } else {
+        oss << ",\"summary\":{\"files\":" << summary.files
+            << ",\"dirs\":" << summary.dirs
+            << ",\"bytes\":" << summary.total_bytes
+            << ",\"truncated\":" << (summary.truncated ? "true" : "false") << '}';
+    }
+    oss
         << ",\"urls\":[";
 
     bool first_url = true;
@@ -1616,9 +1679,23 @@ HttpResponse Router::handle_logs(const HttpRequest& req, const RequestContext& c
     return json_ok(oss.str());
 }
 
-HttpResponse Router::handle_qr(const HttpRequest& req) {
+HttpResponse Router::handle_qr(const HttpRequest& req, const RequestContext& ctx) {
     (void)req;
-    auto qr = QrCode::encode_text(primary_url());
+    // v2.2.2: an authenticated viewer (the web UI after PIN unlock, cookie
+    // or bearer) gets a real pairing QR — a fresh single-use ticket payload,
+    // exactly like the terminal QR — so scanning it with the Android app
+    // signs in automatically. Before this fix the web QR always encoded the
+    // bare URL, the app treated it as a legacy code, and auto-login never
+    // happened. An UNAUTHENTICATED request still gets the bare-URL QR:
+    // pairing tickets are never minted for anonymous HTTP requests
+    // (contracts §1 — a ticket is a PIN equivalent).
+    std::string text = primary_url();
+    if (ctx.authenticated) {
+        if (auto payload = build_pair_payload()) {
+            text = *payload;
+        }
+    }
+    auto qr = QrCode::encode_text(text);
     if (!qr) {
         return json_error(500, "QR_FAILED", "Unable to render QR code");
     }

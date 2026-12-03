@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
@@ -27,6 +28,7 @@
 #endif
 #include <sstream>
 #include <string>
+#include <thread>
 #if defined(_WIN32)
 // No signalfd and no POSIX signal mask on Windows: shutdown arrives via a
 // console control handler (below) that pokes the server's wake channel.
@@ -148,7 +150,7 @@ void print_help(const Paint& paint) {
     flag("--max-upload <size>", "Per-file upload cap, e.g. 256M or 2G (default 512M)");
     flag("--allow-host <host>", "Extra Host header value (repeatable; for reverse proxies)");
     flag("--no-discovery", "Disable UDP LAN discovery on port 53539");
-    flag("--no-scan", "Skip the initial folder summary scan");
+    flag("--no-scan", "Skip the background startup scans (vault summary + staging sweep)");
     flag("--show-hidden", "Allow dotfiles and dot-directories");
     std::cout << '\n';
 
@@ -416,6 +418,27 @@ int main(int argc, char** argv) {
         std::chrono::duration_cast<std::chrono::duration<double, std::milli>>(
             std::chrono::steady_clock::now() - startup_started)
             .count();
+
+    // Startup housekeeping (v2.2.2): the vault census and the orphaned-
+    // staging sweep both walk the whole vault and used to sit on the boot /
+    // first-request path, which made large vaults on slow storage take
+    // "very long" to start (field report, PC + Termux alike). The listener
+    // is already up at this point; both walks now happen here, on this
+    // background thread, while the server answers requests. --no-scan
+    // opts out (the census then still happens lazily, in the background,
+    // on the first /api/info).
+    std::thread housekeeping;
+    if (!cfg.no_scan) {
+        housekeeping = std::thread([&vfs, &server, &logger]() {
+            server.router().warm_summary();
+            const size_t swept = vfs.sweep_staging();
+            if (swept > 0) {
+                logger.log(LogLevel::Info, "LIFE",
+                           "swept " + std::to_string(swept) +
+                               " orphaned staging file(s) left by a previous run");
+            }
+        });
+    }
 #if defined(_WIN32)
     g_ctrl_server.store(&server, std::memory_order_release);
 #endif
@@ -433,6 +456,14 @@ int main(int argc, char** argv) {
             discovery.reset();
         }
     }
+
+    // Terminal pairing-QR rotation (v2.2.2): the ticket inside the QR
+    // expires after 300 s and is single-use, so a code printed once at
+    // boot is dead by the time most people pick up their phone — the field
+    // report "QR scan does not log in" was exactly this. While the server
+    // runs, a fresh code is printed every 240 s (see the thread below).
+    std::atomic<bool> qr_stop{false};
+    std::thread qr_thread;
 
     if (!cfg.quiet && !cfg.json_logs) {
         print_startup_card(paint, cfg, vfs, auth, server.router(), interfaces,
@@ -463,10 +494,37 @@ int main(int argc, char** argv) {
                 if (auto_pair) {
                     std::cout << "  "
                               << paint.dim("Scan to pair automatically (code valid 5 "
-                                           "minutes, single use) — or type the PIN")
+                                           "minutes, single use; a fresh code is printed "
+                                           "every 4 minutes) — or type the PIN")
                               << '\n';
                 }
                 std::cout << qr->to_terminal_utf8(true, 2);
+                if (auto_pair) {
+                    qr_thread = std::thread([&server, &paint, &qr_stop]() {
+                        auto wait_cycle = [&qr_stop]() {
+                            for (int waited = 0; waited < 240 && !qr_stop.load(); ++waited) {
+                                std::this_thread::sleep_for(std::chrono::seconds(1));
+                            }
+                        };
+                        wait_cycle();
+                        while (!qr_stop.load()) {
+                            auto payload = server.router().build_pair_payload();
+                            if (payload && payload->starts_with("aegislan://pair?")) {
+                                if (auto fresh = QrCode::encode_text(*payload)) {
+                                    // One stream insertion for the whole block
+                                    // so live log lines cannot land mid-QR.
+                                    std::cout << "\n  " +
+                                                     paint.dim("SCAN TO CONNECT — fresh code "
+                                                               "(the one above has expired)") +
+                                                     "\n" + fresh->to_terminal_utf8(true, 2) +
+                                                     "\n"
+                                              << std::flush;
+                                }
+                            }
+                            wait_cycle();
+                        }
+                    });
+                }
             }
         } else if (!cfg.no_qr && !color) {
             std::cout << "  " << paint.dim("QR hidden in no-color mode; open the address above.") << '\n';
@@ -525,6 +583,9 @@ int main(int argc, char** argv) {
     if (sig_pipe_write >= 0) ::close(sig_pipe_write);
 #endif
     if (discovery) discovery->stop();
+    qr_stop.store(true);
+    if (qr_thread.joinable()) qr_thread.join();
+    if (housekeeping.joinable()) housekeeping.join();
 
     const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::steady_clock::now() - server.stats().started_at);

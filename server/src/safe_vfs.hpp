@@ -96,8 +96,18 @@ public:
                                                            std::string_view raw_filename,
                                                            bool allow_overwrite = false) const;
 
-    // Number of orphaned staging files removed by the create() sweep (W8-1).
+    // Number of orphaned staging files removed by the last sweep (W8-1).
     [[nodiscard]] size_t swept_staging_files() const noexcept { return swept_staging_count_; }
+
+    // W8-1 orphan cleanup, deliberately NOT run by create(): the sweep walks
+    // every directory in the vault, and on a large vault hosted on slow
+    // storage that walk delayed server startup by seconds-to-minutes
+    // (v2.2.2 field report: 18.5k files made the server "take very long" to
+    // start on both a PC and Termux). main() runs this on a background
+    // thread once the listener is up. Only staging files untouched for over
+    // a minute are removed, so the sweep can never delete the staging file
+    // of an upload that is live right now.
+    size_t sweep_staging();
     [[nodiscard]] Result<void> create_directory(std::string_view parent_rel_path,
                                                 std::string_view folder_name) const;
     [[nodiscard]] Result<void> rename_entry(std::string_view rel_path,
@@ -130,7 +140,11 @@ private:
                                                            int depth,
                                                            size_t& total_entries) const;
     // W8-1: delete orphaned staging files under dir_fd, recursively.
-    void sweep_staging_locked(const UniqueFd& dir_fd, int depth, size_t& swept) const;
+    // `stale_before` is a backend-local timestamp (POSIX: mtime in seconds,
+    // Windows: mtime in epoch milliseconds); only staging files at or before
+    // it are unlinked.
+    void sweep_staging_locked(const UniqueFd& dir_fd, int depth, size_t& swept,
+                              int64_t stale_before) const;
 
     UniqueFd root_fd_;
     size_t swept_staging_count_{0};
