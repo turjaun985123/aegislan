@@ -270,7 +270,7 @@ row() { # $1 = metric label, $2 = key prefix, $3 = unit
     echo "- 3-parallel: three concurrent full downloads; aggregate = 3 × 600 MB / wall time."
     echo "- Range: \`Range: bytes=0-104857599\` on the 600 MB file."
     echo "- Upload: authenticated \`PUT /api/file\` with a 200 MB body; MB/s = 200 / time_total."
-    echo "- RSS: \`VmRSS\` from /proc/<pid>/status, idle after warm-up and ~2 s into the parallel downloads."
+    echo "- RSS: \`VmRSS\` from /proc/<pid>/status, idle after warm-up and during the parallel downloads (background sampler, 1 s in)."
     echo
     echo "## Honesty notes"
     echo
