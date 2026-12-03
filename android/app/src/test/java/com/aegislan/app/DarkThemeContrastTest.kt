@@ -7,7 +7,6 @@ import com.aegislan.app.ui.theme.ShelfDark
 import com.aegislan.app.ui.theme.ShelfLight
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Test
 import java.io.File
 import kotlin.math.pow
@@ -116,7 +115,9 @@ class DarkThemeContrastTest {
             File("android/app/$relativeFromAppModule"), // working dir = repo root
         )
         return candidates.firstOrNull { it.isFile }
-            ?: fail("Guard could not locate $relativeFromAppModule from ${File(".").absolutePath}")
+            ?: throw AssertionError(
+                "Guard could not locate $relativeFromAppModule from ${File(".").absolutePath}",
+            )
     }
 
     @Test
