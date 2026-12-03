@@ -59,10 +59,11 @@ fun AuroraBackdrop(
 ) {
     // The backdrop owns the content colour for its whole subtree: a plain
     // Box provides none, so bare Text/Icon underneath would fall back to
-    // the platform default content colour — BLACK — which is unreadable
-    // on the dark charcoal background (user report, 2026-12-03; guarded
-    // by DarkThemeContrastTest). Screens that root here without their
-    // own Surface/Scaffold (Connect, Splash) depend on this provider.
+    // the platform default content colour — BLACK — unreadable on the
+    // dark charcoal background (user report, 2026-12-03; guarded by
+    // DarkThemeContrastTest). Screens that root here without their own
+    // Surface/Scaffold (Connect, Splash) depend on this provider. In
+    // light mode it provides the theme's own ink — no visual change.
     CompositionLocalProvider(
         LocalContentColor provides MaterialTheme.colorScheme.onBackground,
     ) {
@@ -173,6 +174,29 @@ fun ModeTag(label: String, modifier: Modifier = Modifier) {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = 1,
     )
+}
+
+@Composable
+fun StatTile(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier) {
+        Text(
+            value,
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
 }
 
 /**

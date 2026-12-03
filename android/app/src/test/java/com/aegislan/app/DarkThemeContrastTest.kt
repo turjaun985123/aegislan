@@ -106,6 +106,27 @@ class DarkThemeContrastTest {
         assertReadable("light shelf soft/background", ShelfLight.soft, scheme.background)
     }
 
+    @Test
+    fun lightSchemeKeyRolesAreUnchanged() {
+        // Light mode is user-approved as-is (2026-12-03: "Android app er
+        // light mood er design thik ache") — pin its key roles to the
+        // exact Shelf v5 tokens so this dark-mode fix (or any future
+        // change) cannot silently drift the light theme.
+        assertTrue(LightColors.background == Color(0xFFF6F0E4))
+        assertTrue(LightColors.surface == Color(0xFFFFFDF7))
+        assertTrue(LightColors.onBackground == Color(0xFF2C1E11))
+        assertTrue(LightColors.onSurface == Color(0xFF2C1E11))
+        assertTrue(LightColors.onSurfaceVariant == Color(0xFF7A6248))
+        assertTrue(LightColors.primary == Color(0xFFA84A12))
+        assertTrue(LightColors.onPrimary == Color(0xFFFFFFFF))
+        assertTrue(ShelfLight.bar == Color(0xFF2C1E11))
+        assertTrue(ShelfLight.barInk == Color(0xFFF9EFDC))
+        // And the dark roles this fix is about, pinned likewise.
+        assertTrue(DarkColors.background == Color(0xFF1D140D))
+        assertTrue(DarkColors.onBackground == Color(0xFFF7EBD8))
+        assertTrue(DarkColors.onSurface == Color(0xFFF7EBD8))
+    }
+
     // --- Layer 2: the content-colour chain stays intact -----------------
 
     private fun sourceFile(relativeFromAppModule: String): File {
