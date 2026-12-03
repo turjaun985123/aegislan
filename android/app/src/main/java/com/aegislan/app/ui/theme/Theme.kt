@@ -49,7 +49,7 @@ private val BgDark = Color(0xFF1D140D)
 private val RailDark = Color(0xFF150E08)
 private val SurfaceDark = Color(0xFF2A1D12)
 private val Surface2Dark = Color(0xFF3A2917)
-private val PageDark = Color(0xFFFBF7EC) // --page stays paper in dark too
+private val PageDark = Color(0xFF463218) // dark page tile: deep warm brown (user screenshot 2026-12-03: the bright paper page glared on the dark list; the page treatment is light-mode's, dark gets a dark tile with the glyph in muted paper tones)
 private val InkDark = Color(0xFFF7EBD8)
 private val SoftDark = Color(0xFFDCC7A8)
 private val MutedDark = Color(0xFFBFA27C)
@@ -82,8 +82,11 @@ data class ShelfPalette(
     val barHover: Color,
     val soft: Color,
     val page: Color,
+    val pageLine: Color,
+    val pageInk: Color,
     val thumbLine: Color,
     val rail: Color,
+    val isDark: Boolean,
 )
 
 internal val ShelfLight = ShelfPalette(
@@ -95,8 +98,11 @@ internal val ShelfLight = ShelfPalette(
     barHover = Color(0xFF4A3520), // --barHover
     soft = SoftLight,
     page = PageLight,
+    pageLine = Color(0xFFCBB894),
+    pageInk = Color(0xFF8A6B42),
     thumbLine = ThumbLineLight,
     rail = RailLight,
+    isDark = false,
 )
 
 internal val ShelfDark = ShelfPalette(
@@ -108,8 +114,11 @@ internal val ShelfDark = ShelfPalette(
     barHover = Color(0xFFE4CFA6),
     soft = SoftDark,
     page = PageDark,
+    pageLine = MutedDark,
+    pageInk = SoftDark,
     thumbLine = ThumbLineDark,
     rail = RailDark,
+    isDark = true,
 )
 
 private val LocalShelfPalette = staticCompositionLocalOf { ShelfLight }

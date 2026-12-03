@@ -206,7 +206,12 @@ fun StatTile(
  * extension or initial used by the box/apk treatments.
  */
 @Composable
-fun CoverArt(kind: String, label: String? = null, modifier: Modifier = Modifier) {
+fun CoverArt(
+    kind: String,
+    label: String? = null,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+) {
     val shelf = MaterialTheme.shelf
     val ink = MaterialTheme.colorScheme.onSurface
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -227,9 +232,21 @@ fun CoverArt(kind: String, label: String? = null, modifier: Modifier = Modifier)
             "text", "code", "pdf" -> Column(
                 Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 9.dp, vertical = 7.dp),
+                    .padding(horizontal = 9.dp, vertical = 6.dp),
             ) {
-                // Document page: clay title bar, then ruled lines.
+                // Document page: clay title bar, then ruled lines, then
+                // the extension label at the foot. The whole treatment is
+                // budgeted to fit its tile (user screenshot, 2026-12-03:
+                // the page overflowed the tile and the MD/KTS label was
+                // half-clipped): bar 4 + gap 4 + three 3dp lines with
+                // 3dp gaps = 23dp, label ≈11dp, padding 12dp → 46dp
+                // total, inside the 52dp list tile with the weight
+                // spacer absorbing the slack. In dark mode the tile is
+                // the dark page colour and the lines/label switch to the
+                // muted paper tones (shelf.pageLine / pageInk) — the
+                // bright paper page is a light-mode treatment only.
+                // Compact tiles (<44dp) drop the label and one line:
+                // an 8sp label is unreadable at that size anyway.
                 Box(
                     Modifier
                         .fillMaxWidth(0.55f)
@@ -237,25 +254,27 @@ fun CoverArt(kind: String, label: String? = null, modifier: Modifier = Modifier)
                         .clip(RoundedCornerShape(2.dp))
                         .background(clay),
                 )
-                Spacer(Modifier.height(5.dp))
-                listOf(1f, 0.78f, 0.9f).forEach { frac ->
+                Spacer(Modifier.height(4.dp))
+                val lineFracs = if (compact) listOf(1f, 0.78f) else listOf(1f, 0.78f, 0.9f)
+                lineFracs.forEachIndexed { i, frac ->
                     Box(
                         Modifier
                             .fillMaxWidth(frac)
                             .height(3.dp)
                             .clip(RoundedCornerShape(2.dp))
-                            .background(Color(0xFFCBB894)),
+                            .background(shelf.pageLine),
                     )
-                    Spacer(Modifier.height(4.dp))
+                    if (i < lineFracs.lastIndex) Spacer(Modifier.height(3.dp))
                 }
                 Spacer(Modifier.weight(1f))
-                if (!label.isNullOrBlank()) {
+                if (!compact && !label.isNullOrBlank()) {
                     Text(
                         label.uppercase(),
                         fontSize = 8.sp,
+                        lineHeight = 10.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.8.sp,
-                        color = Color(0xFF8A6B42),
+                        color = shelf.pageInk,
                         maxLines = 1,
                     )
                 }
@@ -320,23 +339,27 @@ fun CoverArt(kind: String, label: String? = null, modifier: Modifier = Modifier)
                 tint = ink,
                 modifier = Modifier.size(22.dp),
             )
+            // One optical size for every glyph kind (user screenshot,
+            // 2026-12-03: folder, generic-file and page treatments all
+            // sat at different scales in identical tiles). 22dp matches
+            // the video play glyph, previously the largest.
             "image" -> Icon(
                 Icons.Rounded.Image,
                 contentDescription = null,
                 tint = muted,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(22.dp),
             )
             "folder" -> Icon(
                 Icons.Rounded.Folder,
                 contentDescription = null,
                 tint = soft,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(22.dp),
             )
             else -> Icon(
                 Icons.Rounded.InsertDriveFile,
                 contentDescription = null,
                 tint = muted,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(22.dp),
             )
         }
     }
@@ -348,6 +371,9 @@ fun FileGlyph(kind: String, size: Dp = 40.dp, label: String? = null) {
     CoverArt(
         kind = kind,
         label = label,
+        // Below 44dp the full document treatment cannot fit (see
+        // CoverArt): compact drops the extension label and one line.
+        compact = size < 44.dp,
         modifier = Modifier
             .size(size)
             .clip(RoundedCornerShape(size * 0.18f))

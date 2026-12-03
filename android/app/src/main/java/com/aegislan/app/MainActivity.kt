@@ -40,13 +40,43 @@ import com.aegislan.app.ui.screens.ScannerScreen
 import com.aegislan.app.ui.screens.VaultScreen
 import com.aegislan.app.ui.theme.AegisLanTheme
 
+/**
+ * One-shot "open the Vault at this tab" requests, set from notification
+ * PendingIntents (transfer notifications, v2.2.3). VaultScreen consumes
+ * and clears. Tabs: 0 Vault, 1 Downloads, 2 Activity, 3 Settings.
+ */
+object OpenTabRequest {
+    const val EXTRA_TAB = "com.aegislan.app.OPEN_TAB"
+
+    val requested = kotlinx.coroutines.flow.MutableStateFlow<Int?>(null)
+
+    fun request(tab: Int) {
+        requested.value = tab
+    }
+
+    fun consume(): Int? {
+        val tab = requested.value
+        requested.value = null
+        return tab
+    }
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        intent?.getIntExtra(OpenTabRequest.EXTRA_TAB, -1)?.takeIf { it >= 0 }
+            ?.let { OpenTabRequest.request(it) }
         setContent {
             AegisApp()
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getIntExtra(OpenTabRequest.EXTRA_TAB, -1).takeIf { it >= 0 }
+            .let { OpenTabRequest.request(it) }
     }
 }
 

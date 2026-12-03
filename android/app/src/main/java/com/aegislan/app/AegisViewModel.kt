@@ -21,6 +21,8 @@ import com.aegislan.app.data.SavedSession
 import com.aegislan.app.data.ScanResult
 import com.aegislan.app.data.ServerInfo
 import com.aegislan.app.data.TokenStore
+import com.aegislan.app.data.TransferEvent
+import com.aegislan.app.data.TransferNotifier
 import com.aegislan.app.data.VaultEntry
 import com.aegislan.app.data.backoffDelayMs
 import com.aegislan.app.data.classifyHttp
@@ -108,9 +110,41 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
         // ACCESS_NETWORK_STATE or on OEM quirks the state machine still works
         // purely off probe results.
         runCatching { connectivityManager?.registerDefaultNetworkCallback(networkCallback) }
-        _state.update { it.copy(themeMode = readThemeMode()) }
+        _state.update {
+            it.copy(
+                themeMode = readThemeMode(),
+                notifyTransfers = uiPrefs.getBoolean("notify_transfers", true),
+            )
+        }
         restoreSession()
     }
+
+    // ---- Transfer notifications (v2.2.3) ----
+    // Events are emitted ONLY from the real transfer state transitions
+    // below (download DONE/FAILED in enqueueDownload, per-file upload
+    // success/failure in upload) — no parallel tracker. CANCELLED never
+    // notifies. Transfers are process-bound (viewModelScope), so
+    // notifications fire while the process lives.
+    private val transferNotifier: TransferNotifier by lazy {
+        TransferNotifier(getApplication()) { _state.value.notifyTransfers }
+    }
+
+    /** Settings toggle: persisted in the same plain UI prefs as the theme. */
+    fun setNotifyTransfers(on: Boolean) {
+        _state.update { it.copy(notifyTransfers = on) }
+        uiPrefs.edit().putBoolean("notify_transfers", on).apply()
+    }
+
+    /** POST_NOTIFICATIONS is asked at most once in context (first
+     *  transfer); the Settings toggle may re-ask explicitly. */
+    fun notificationsAsked(): Boolean = uiPrefs.getBoolean("notif_asked", false)
+
+    fun markNotificationsAsked() {
+        uiPrefs.edit().putBoolean("notif_asked", true).apply()
+    }
+
+    fun notificationsPermissionGranted(): Boolean =
+        transferNotifier.permissionGranted()
 
     private fun readThemeMode(): ThemeMode = runCatching {
         ThemeMode.valueOf(uiPrefs.getString("theme_mode", null) ?: ThemeMode.SYSTEM.name)
@@ -625,6 +659,14 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
                     withContext(Dispatchers.IO) { stageUpload(uri) }
                 } catch (e: Exception) {
                     _state.update { it.copy(notice = "Could not read the selected file") }
+                    transferNotifier.onEvent(
+                        TransferEvent(
+                            TransferEvent.Kind.UPLOAD,
+                            TransferEvent.Outcome.FAILED,
+                            "Selected file",
+                            reason = "Could not read the selected file",
+                        ),
+                    )
                     continue
                 }
                 val id = UUID.randomUUID().toString()
@@ -651,6 +693,13 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
                             notice = "${staged.name} uploaded",
                         )
                     }
+                    transferNotifier.onEvent(
+                        TransferEvent(
+                            TransferEvent.Kind.UPLOAD,
+                            TransferEvent.Outcome.COMPLETED,
+                            staged.name,
+                        ),
+                    )
                 } catch (e: Exception) {
                     _state.update { current ->
                         current.copy(
@@ -659,6 +708,14 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
                             },
                         )
                     }
+                    transferNotifier.onEvent(
+                        TransferEvent(
+                            TransferEvent.Kind.UPLOAD,
+                            TransferEvent.Outcome.FAILED,
+                            staged.name,
+                            reason = friendly(e),
+                        ),
+                    )
                 } finally {
                     staged.file.delete()
                 }
@@ -799,6 +856,14 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
                                 error = "Not enough storage space",
                             )
                         }
+                        transferNotifier.onEvent(
+                            TransferEvent(
+                                TransferEvent.Kind.DOWNLOAD,
+                                TransferEvent.Outcome.FAILED,
+                                entry.name,
+                                reason = "Not enough storage space",
+                            ),
+                        )
                         return@launch
                     }
                 }
@@ -851,6 +916,14 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
                         error = null,
                     )
                 }
+                transferNotifier.onEvent(
+                    TransferEvent(
+                        TransferEvent.Kind.DOWNLOAD,
+                        TransferEvent.Outcome.COMPLETED,
+                        displayName,
+                        sizeBytes = entry.size,
+                    ),
+                )
                 if (pendingOpenIds.remove(id)) {
                     _state.value.downloads.firstOrNull { it.id == id }?.let(::openDownloaded)
                 }
@@ -865,6 +938,14 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
                 updateDownload(id) {
                     it.copy(status = DownloadStatus.FAILED, error = friendly(e))
                 }
+                transferNotifier.onEvent(
+                    TransferEvent(
+                        TransferEvent.Kind.DOWNLOAD,
+                        TransferEvent.Outcome.FAILED,
+                        entry.name,
+                        reason = friendly(e),
+                    ),
+                )
             } finally {
                 downloadJobs.remove(id)
             }

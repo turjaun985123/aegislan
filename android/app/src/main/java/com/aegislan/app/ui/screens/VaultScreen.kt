@@ -114,6 +114,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -192,6 +193,46 @@ fun VaultScreen(state: AppUiState, viewModel: AegisViewModel) {
     }
     LaunchedEffect(tab) {
         if (tab == 2) viewModel.loadLogs()
+    }
+
+    // Transfer notifications (v2.2.3): tapping a notification asks for
+    // a tab (Downloads for downloads, Activity for uploads).
+    val openTabRequest by com.aegislan.app.OpenTabRequest.requested
+        .collectAsStateWithLifecycle()
+    LaunchedEffect(openTabRequest) {
+        val target = openTabRequest ?: return@LaunchedEffect
+        tab = target
+        com.aegislan.app.OpenTabRequest.consume()
+    }
+
+    // POST_NOTIFICATIONS (API 33+): asked in context — when the first
+    // transfer starts, or from the Settings toggle — never at first
+    // launch, and at most once from here (the asked flag is persisted
+    // by the ViewModel). Denied changes nothing: transfers run as
+    // before, just silently.
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { }
+    val anyTransferActive = state.downloads.any {
+        it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.RUNNING
+    } || state.uploads.any { !it.done && it.error == null }
+    LaunchedEffect(anyTransferActive) {
+        if (anyTransferActive &&
+            android.os.Build.VERSION.SDK_INT >= 33 &&
+            !viewModel.notificationsAsked() &&
+            !viewModel.notificationsPermissionGranted()
+        ) {
+            viewModel.markNotificationsAsked()
+            notifPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    val requestNotifPermission: () -> Unit = {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            !viewModel.notificationsPermissionGranted()
+        ) {
+            viewModel.markNotificationsAsked()
+            notifPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     fun navigate(path: String) {
@@ -354,6 +395,11 @@ fun VaultScreen(state: AppUiState, viewModel: AegisViewModel) {
                         state = state,
                         themeMode = state.themeMode,
                         onThemeMode = viewModel::setThemeMode,
+                        notifyTransfers = state.notifyTransfers,
+                        onNotifyTransfers = { on ->
+                            viewModel.setNotifyTransfers(on)
+                            if (on) requestNotifPermission()
+                        },
                         onRefreshInfo = viewModel::refreshInfo,
                         onLogout = { confirmLogout = true },
                     )
@@ -1747,23 +1793,39 @@ private fun FolderThumb() {
             .border(1.dp, shelf.thumbLine, RoundedCornerShape(9.dp)),
     ) {
         CoverArt("folder", modifier = Modifier.fillMaxSize())
-        Column(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth(),
-        ) {
+        if (shelf.isDark) {
+            // Dark mode (user screenshot, 2026-12-03): the full 2dp+5dp
+            // plank strip reads as a bright uneven artifact line at
+            // 52dp list scale. A single subtle hairline keeps the shelf
+            // cue without the glare. Light mode keeps the plank strip
+            // below — it is part of the approved light treatment. (Grid
+            // folder covers do not use FolderThumb and are untouched.)
             Box(
                 Modifier
+                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(2.dp)
-                    .background(shelf.plankTop),
+                    .height(1.dp)
+                    .background(shelf.plankTop.copy(alpha = 0.55f)),
             )
-            Box(
+        } else {
+            Column(
                 Modifier
-                    .fillMaxWidth()
-                    .height(5.dp)
-                    .background(shelf.plank),
-            )
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth(),
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .background(shelf.plankTop),
+                )
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .background(shelf.plank),
+                )
+            }
         }
     }
 }
@@ -2244,6 +2306,8 @@ private fun SettingsTab(
     state: AppUiState,
     themeMode: ThemeMode,
     onThemeMode: (ThemeMode) -> Unit,
+    notifyTransfers: Boolean,
+    onNotifyTransfers: (Boolean) -> Unit,
     onRefreshInfo: () -> Unit,
     onLogout: () -> Unit,
 ) {
@@ -2375,6 +2439,26 @@ private fun SettingsTab(
                 "Completed",
                 state.downloads.count { it.status == DownloadStatus.DONE }.toString(),
             )
+            Spacer(Modifier.height(13.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Notify when transfers finish",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        "A notification when an upload or download completes or fails. " +
+                            "Notifications appear while the app is running.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                androidx.compose.material3.Switch(
+                    checked = notifyTransfers,
+                    onCheckedChange = onNotifyTransfers,
+                )
+            }
         }
 
         Spacer(Modifier.height(14.dp))
@@ -2410,7 +2494,7 @@ private fun SettingsTab(
         }
         Spacer(Modifier.height(16.dp))
         Text(
-            "AegisLAN 2.1.0 · C++23 server · Jetpack Compose client",
+            "AegisLAN 2.2.3 · C++23 server · Jetpack Compose client",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.fillMaxWidth(),
