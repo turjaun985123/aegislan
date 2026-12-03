@@ -418,6 +418,15 @@ inline ssize_t send_file(sock_t out, file_handle_t in, uint64_t* offset, size_t 
 #endif
 }
 
+// timegm(3): broken-down UTC -> time_t. MinGW/MSVCRT call it _mkgmtime.
+[[nodiscard]] inline std::time_t timegm_safe(std::tm& tm) noexcept {
+#if defined(_WIN32)
+    return ::_mkgmtime(&tm);
+#else
+    return ::timegm(&tm);
+#endif
+}
+
 [[nodiscard]] inline bool localtime_safe(std::time_t t, std::tm& out) noexcept {
 #if defined(_WIN32)
     return ::localtime_s(&out, &t) == 0;

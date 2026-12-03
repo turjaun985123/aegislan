@@ -242,7 +242,7 @@ inline constexpr int64_t kPairTicketTtlSec = 300;
     std::tm tm{};
     iss >> std::get_time(&tm, "%a, %d %b %Y %H:%M:%S GMT");
     if (iss.fail()) return std::nullopt;
-    return static_cast<int64_t>(::timegm(&tm));
+    return static_cast<int64_t>(plat::timegm_safe(tm));
 }
 
 [[nodiscard]] bool all_digits(std::string_view s) {
