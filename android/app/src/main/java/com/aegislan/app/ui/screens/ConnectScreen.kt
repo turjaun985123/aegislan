@@ -27,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Visibility
@@ -70,6 +71,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.aegislan.app.AegisViewModel
 import com.aegislan.app.AppUiState
 import com.aegislan.app.Phase
@@ -79,7 +81,6 @@ import com.aegislan.app.data.ScanResult
 import com.aegislan.app.ui.components.AuroraBackdrop
 import com.aegislan.app.ui.components.BrandMark
 import com.aegislan.app.ui.components.GlassCard
-import com.aegislan.app.ui.components.Ledge
 import com.aegislan.app.ui.components.ModeTag
 import com.aegislan.app.ui.components.modeLabel
 import com.aegislan.app.ui.theme.PlexMonoFamily
@@ -133,10 +134,18 @@ fun ConnectScreen(
         Column(
             Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                // Insets BEFORE the scroll modifier (user screenshot,
+                // 2026-12-03): the order is load-bearing. Padding applied
+                // after verticalScroll becomes part of the scrolling
+                // content, so the header could slide up under the status
+                // bar and get clipped by it. As a fixed frame outside the
+                // scroll area, content always starts below the status bar
+                // and never slides under it — the same reason VaultScreen
+                // keeps its insets at the non-scrolling Scaffold level.
                 .statusBarsPadding()
-                .navigationBarsPadding()
                 .displayCutoutPadding()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .imePadding()
                 .padding(horizontal = 20.dp),
         ) {
@@ -175,8 +184,11 @@ fun ConnectScreen(
             )
 
             Spacer(Modifier.height(26.dp))
-            // Server plate: the pairing card stands on the ledge.
-            Ledge(Modifier.padding(horizontal = 8.dp))
+            // Server plate. No detached Ledge above the card here (user
+            // screenshot, 2026-12-03): floating on the paper ground it
+            // read as a stray brown band. In the Shelf Connect design the
+            // card sits on clean paper; the ledge belongs to the folder
+            // covers in the vault, not above this card.
             GlassCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -252,8 +264,14 @@ fun ConnectScreen(
                 Text(
                     "Six digits, shown in the server terminal. A scanned pairing " +
                         "code signs you in on its own and expires after five minutes.",
-                    style = MaterialTheme.typography.bodySmall,
+                    // Body small at the prototype's looser leading: the
+                    // default bodySmall line height read cramped against
+                    // the PIN boxes (user screenshot, 2026-12-03). The text
+                    // lives inside the card's 18dp content padding, aligned
+                    // with the now full-width PIN row above it.
+                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth(),
                 )
 
                 state.notice?.let { message ->
@@ -284,15 +302,29 @@ fun ConnectScreen(
                             // A11y (W9-C): auth/pairing errors interrupt —
                             // the user must hear why pairing failed.
                             .semantics { liveRegion = LiveRegionMode.Assertive }
-                            .background(MaterialTheme.colorScheme.errorContainer, RoundedCornerShape(12.dp))
+                            // Shelf error treatment (user screenshot,
+                            // 2026-12-03): no candy-pink errorContainer
+                            // fill. The error sits on the plain surface
+                            // with ink text; the clay accent lives only in
+                            // the leading icon, and the wording carries
+                            // the state — the typographic-status law, no
+                            // traffic-light colours.
+                            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
                             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        Icon(
+                            Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(9.dp))
                         Text(
                             message,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
+                            color = MaterialTheme.colorScheme.onSurface,
                         )
                     }
                 }
@@ -573,14 +605,27 @@ private fun PinBoxes(
                 }
                 Row(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
                 ) {
                 repeat(6) { index ->
                     val char = pin.getOrNull(index)
                     val active = focused && index == pin.length.coerceAtMost(5)
                     Box(
                         Modifier
-                            .size(width = 46.dp, height = 56.dp)
+                            // Weight-shared width (user screenshot,
+                            // 2026-12-03): six fixed 46dp boxes + five
+                            // 9dp gaps need 321dp, but the card's content
+                            // width is screen − 76dp (20dp screen padding
+                            // + 18dp card padding, both sides) — 284dp on
+                            // a 360dp phone — so the 6th box was clipped
+                            // to a sliver. With weight(1f) the six boxes
+                            // always share exactly the available width:
+                            // ≈33dp each at 320dp, ≈40dp at 360dp,
+                            // ≈48dp at 411dp — all six fully visible in
+                            // both themes (the row's single text field
+                            // keeps the whole row tappable).
+                            .weight(1f)
+                            .height(56.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(MaterialTheme.colorScheme.surface)
                             .border(
