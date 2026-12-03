@@ -256,7 +256,8 @@ jobs:
         run: |
           mkdir -p server/build-tests
           clang++ -std=c++23 -O1 -Iserver/src -Iserver/build-cmake \
-            server/tests/test_core.cpp server/src/safe_vfs.cpp server/src/http_parser.cpp \
+            server/tests/test_core.cpp server/src/safe_vfs.cpp server/src/safe_vfs_common.cpp \
+            server/src/http_parser.cpp \
             server/src/net_utils.cpp server/src/logger.cpp -o server/build-tests/aegislan_tests
           clang++ -std=c++23 -O1 -Iserver/src -Iserver/build-cmake \
             server/tests/test_auth.cpp server/src/auth.cpp server/src/logger.cpp \

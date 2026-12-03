@@ -152,7 +152,6 @@ inline void close_sock(sock_t s) noexcept {
         case WSAEINTR: return EINTR;
         case WSAEINVAL: return EINVAL;
         case WSAEMFILE: return EMFILE;
-        case WSAENFILE: return ENFILE;
         case WSAEACCES: return EACCES;
         case WSAEADDRINUSE: return EADDRINUSE;
         case WSAEADDRNOTAVAIL: return EADDRNOTAVAIL;
@@ -161,7 +160,6 @@ inline void close_sock(sock_t s) noexcept {
         case WSAECONNREFUSED: return ECONNREFUSED;
         case WSAETIMEDOUT: return ETIMEDOUT;
         case WSAENOTCONN: return ENOTCONN;
-        case WSAEPIPE: return EPIPE;
         case WSAEMSGSIZE: return EMSGSIZE;
         case WSAEHOSTUNREACH: return EHOSTUNREACH;
         case WSAENETUNREACH: return ENETUNREACH;
