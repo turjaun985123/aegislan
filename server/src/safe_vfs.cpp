@@ -54,8 +54,24 @@ inline constexpr size_t kMaxDeleteEntries = 100000;
 }
 
 [[nodiscard]] int64_t stat_mtime_ms(const struct stat& st) noexcept {
+#if defined(__APPLE__)
+    // BSD spelling: st_mtimespec instead of Linux st_mtim.
+    return static_cast<int64_t>(st.st_mtimespec.tv_sec) * 1000LL +
+           static_cast<int64_t>(st.st_mtimespec.tv_nsec / 1000000L);
+#else
     return static_cast<int64_t>(st.st_mtim.tv_sec) * 1000LL +
            static_cast<int64_t>(st.st_mtim.tv_nsec / 1000000L);
+#endif
+}
+
+// fdatasync(2) equivalent. macOS has no fdatasync; F_FULLFSYNC is the
+// stronger Apple durability primitive and the correct stand-in here.
+[[nodiscard]] int fdatasync_compat(int fd) noexcept {
+#if defined(__APPLE__)
+    return ::fcntl(fd, F_FULLFSYNC);
+#else
+    return ::fdatasync(fd);
+#endif
 }
 
 [[nodiscard]] bool is_internal_temp_name(std::string_view name) noexcept {
@@ -187,7 +203,7 @@ Result<void> SafeVfs::AtomicUpload::commit() {
     // W8-7 durability: flush the staging file's data to storage BEFORE the
     // rename, so a crash cannot leave a committed name pointing at lost
     // data. fdatasync failure is a commit failure: abort, no rename.
-    if (::fdatasync(tmp_fd_.get()) != 0) {
+    if (fdatasync_compat(tmp_fd_.get()) != 0) {
         const int err = errno;
         abort();
         return std::unexpected(map_errno(err, "upload commit fdatasync"));

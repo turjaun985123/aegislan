@@ -17,6 +17,9 @@
 #include <string>
 #include <string_view>
 #include <sys/random.h>
+#if defined(__ANDROID__)
+#include <sys/syscall.h>  // SYS_getrandom for API < 28 (see csprng_bytes)
+#endif
 #include <unistd.h>
 #include <vector>
 
@@ -139,7 +142,14 @@ using UniqueDir = std::unique_ptr<DIR, DirDeleter>;
     offset = 0;  // discard partial entropy; the fallback refills from scratch
 #else
     while (offset < out.size()) {
+#if defined(__ANDROID__) && defined(__ANDROID_API__) && __ANDROID_API__ < 28
+        // bionic only declares getrandom() from API 28; below that the raw
+        // syscall is the same kernel CSPRNG entry point.
+        const ssize_t n = static_cast<ssize_t>(
+            ::syscall(SYS_getrandom, out.data() + offset, out.size() - offset, 0u));
+#else
         const ssize_t n = ::getrandom(out.data() + offset, out.size() - offset, 0);
+#endif
         if (n > 0) {
             offset += static_cast<size_t>(n);
             continue;

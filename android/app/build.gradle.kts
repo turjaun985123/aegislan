@@ -78,8 +78,11 @@ android {
 androidComponents {
     onVariants { variant ->
         variant.outputs.forEach { output ->
+            // Compare the filter type by name: the strongly-typed enum lives
+            // in AGP's FilterConfiguration API and its location shifts
+            // between AGP releases; the name "ABI" is stable.
             val abi = output.filters
-                .find { it.filterType == com.android.build.api.variant.VariantOutput.FilterType.ABI }
+                .find { it.filterType.name == "ABI" }
                 ?.identifier
             val offset = when (abi) {
                 "armeabi-v7a" -> 1000
