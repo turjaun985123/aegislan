@@ -72,7 +72,7 @@ Install the latest AegisLAN server on any Linux x86_64 machine:
 curl -fsSL https://raw.githubusercontent.com/turjaun985123/aegislan/refs/heads/main/install.sh | bash
 ```
 
-The installer downloads the latest release, verifies its SHA-256 checksum, and places the `aegislan` binary in `~/.local/bin`. Then serve any folder:
+The installer detects your platform (Linux x86_64 or ARM64, macOS Apple Silicon, and Android/Termux on ARM64 — where it installs the standalone Android server binary), downloads the matching latest release, verifies its SHA-256 checksum, and places the `aegislan` binary in `~/.local/bin`. Then serve any folder:
 
 ```bash
 cd ~/Vault
@@ -101,12 +101,12 @@ AEGISLAN_VERSION=v1.0.0 AEGISLAN_INSTALL_DIR=/usr/local/bin \
 
 ### Manual install
 
-Download the latest `aegislan-linux-x86_64.tar.gz` from [Releases](https://github.com/turjaun985123/aegislan/releases), then:
+Download the tarball for your platform from the table above (from [Releases](https://github.com/turjaun985123/aegislan/releases)), then:
 
 ```bash
-tar -xzf aegislan-linux-x86_64.tar.gz
+tar -xzf aegislan-<platform>.tar.gz
 cd /path/to/the/folder/you/want/to/share
-/path/to/aegislan
+/path/to/aegislan-<platform>
 ```
 
 Open the printed URL from another device on the same Wi-Fi. The terminal QR code carries a versioned pairing payload (server address + a single-use, 5-minute pairing ticket), so the Android app connects and authenticates automatically on scan; the printed PIN remains as a manual fallback.
