@@ -83,14 +83,18 @@ fn symlink_escape_blocked_everywhere() {
         v.open_file_for_read("/filelink").err().unwrap().code,
         ErrorCode::SymlinkBlocked
     );
-    // Symlink as an intermediate directory component.
+    // Symlink as an intermediate directory component: refused, exactly
+    // like the C++. (Linux returns ENOTDIR, not ELOOP, for
+    // O_NOFOLLOW|O_DIRECTORY on a symlink, and the shared errno map turns
+    // that into NotDirectory — the C++ behaves identically; its own tests
+    // assert only the refusal for this case.)
     assert_eq!(
         v.open_file_for_read("/sub/dirlink/passwd").err().unwrap().code,
-        ErrorCode::SymlinkBlocked
+        ErrorCode::NotDirectory
     );
     assert_eq!(
         v.list_directory("/sub/dirlink").err().unwrap().code,
-        ErrorCode::SymlinkBlocked
+        ErrorCode::NotDirectory
     );
     // Listings hide symlinks entirely.
     let entries = v.list_directory("/").unwrap();
