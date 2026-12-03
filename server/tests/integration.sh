@@ -416,16 +416,18 @@ mkdir -p "$BIGWORK"
 python3 - "$BIGWORK" <<'PY'
 import os, sys
 root = sys.argv[1]
-seed = os.path.join(root, "seed.bin")
-with open(seed, "wb") as f:
-    f.write(b"x" * 64)
-folders, per = 300, 60  # 18,000 files + seed
+folders, per = 300, 60  # 18,000 files
 for i in range(folders):
     d = os.path.join(root, f"f{i}")
     os.mkdir(d)
+    # One seed per folder: NTFS allows at most 1023 hardlinks per file,
+    # so a single shared seed cannot carry the whole vault on Windows.
+    seed = os.path.join(d, "seed.bin")
+    with open(seed, "wb") as f:
+        f.write(b"x" * 64)
     for j in range(per):
         os.link(seed, os.path.join(d, f"file{j}.bin"))
-os.unlink(seed)
+    os.unlink(seed)
 PY
 BIGBASE="http://127.0.0.1:$BIGPORT"
 ( cd "$BIGWORK" && exec "$BIN" --port "$BIGPORT" --pin 123456 --no-discovery --no-qr --no-banner --quiet ) \
