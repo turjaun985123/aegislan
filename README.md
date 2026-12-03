@@ -93,7 +93,7 @@ AEGISLAN_VERSION=v1.0.0 AEGISLAN_INSTALL_DIR=/usr/local/bin \
 | Linux ARM64 (Raspberry Pi 4/5, ARM servers, Asahi) | `aegislan-linux-arm64.tar.gz` |
 | macOS (Apple Silicon, M1 or newer) | `aegislan-macos-arm64.tar.gz` |
 | Run the **server itself on an Android phone** (Termux or adb shell, arm64) | `aegislan-android-server-arm64.tar.gz` — see `docs/README-ANDROID-SERVER.md` |
-| Windows | Not available yet — the server's file-access layer is built on POSIX dirfd/openat semantics that have no Win32 equivalent; tracked as a scoped follow-up, not a silent gap. |
+| Windows PC (64-bit) | `aegislan-windows-x86_64.zip` — unzip and run `aegislan.exe` (v2.2.0+) |
 
 ### Manual install
 

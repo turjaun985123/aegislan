@@ -564,7 +564,7 @@ bool Router::require_write(const RequestContext& ctx, HttpResponse& out) const {
 }
 
 HttpResponse Router::handle(const HttpRequest& req,
-                            int client_fd,
+                            plat::sock_t client_fd,
                             std::string_view client_ip) {
     stats_.requests.fetch_add(1, std::memory_order_relaxed);
 
@@ -594,7 +594,7 @@ HttpResponse Router::handle(const HttpRequest& req,
 }
 
 HttpResponse Router::route(const HttpRequest& req,
-                           int client_fd,
+                           plat::sock_t client_fd,
                            std::string_view client_ip,
                            const RequestContext& ctx) {
     const std::string& path = req.path;
@@ -866,7 +866,7 @@ HttpResponse Router::handle_session(const HttpRequest& req, const RequestContext
 }
 
 HttpResponse Router::handle_auth(const HttpRequest& req,
-                                 int client_fd,
+                                 plat::sock_t client_fd,
                                  std::string_view client_ip) {
     auto body_res = read_bounded_body(client_fd, req, 4096, 5000);
     if (!body_res) {
@@ -913,7 +913,7 @@ HttpResponse Router::handle_auth(const HttpRequest& req,
 }
 
 HttpResponse Router::handle_pair(const HttpRequest& req,
-                                 int client_fd,
+                                 plat::sock_t client_fd,
                                  std::string_view client_ip) {
     // Pairing-ticket redemption (W1 contracts §1). Same global gates as
     // /api/auth: Host + global rate limit + CSRF (X-AegisLAN: 1) already ran
@@ -1134,7 +1134,7 @@ std::string Router::make_etag(uint64_t size, int64_t mtime_ms) {
 std::string Router::http_date(int64_t epoch_ms) {
     const std::time_t secs = static_cast<std::time_t>(epoch_ms / 1000);
     std::tm tm{};
-    ::gmtime_r(&secs, &tm);
+    (void)plat::gmtime_safe(secs, tm);
     std::array<char, 40> buf{};
     std::strftime(buf.data(), buf.size(), "%a, %d %b %Y %H:%M:%S GMT", &tm);
     return std::string(buf.data());
@@ -1300,7 +1300,8 @@ HttpResponse Router::handle_preview(const HttpRequest& req, const RequestContext
     raw.resize(want);
     size_t got = 0;
     while (got < want) {
-        const ssize_t n = ::pread(file.fd.get(), raw.data() + got, want - got, static_cast<off_t>(got));
+        const ssize_t n = plat::file_read_at(file.fd.get(), raw.data() + got,
+                                             want - got, static_cast<uint64_t>(got));
         if (n > 0) {
             got += static_cast<size_t>(n);
         } else if (n < 0 && errno == EINTR) {
@@ -1325,7 +1326,7 @@ HttpResponse Router::handle_preview(const HttpRequest& req, const RequestContext
 }
 
 HttpResponse Router::handle_upload(const HttpRequest& req,
-                                   int client_fd,
+                                   plat::sock_t client_fd,
                                    std::string_view client_ip,
                                    const RequestContext& ctx) {
     HttpResponse denied;
@@ -1456,7 +1457,7 @@ HttpResponse Router::handle_upload(const HttpRequest& req,
 }
 
 HttpResponse Router::handle_mkdir(const HttpRequest& req,
-                                  int client_fd,
+                                  plat::sock_t client_fd,
                                   const RequestContext& ctx) {
     HttpResponse denied;
     if (!require_write(ctx, denied)) return denied;
@@ -1501,7 +1502,7 @@ HttpResponse Router::handle_mkdir(const HttpRequest& req,
 }
 
 HttpResponse Router::handle_rename(const HttpRequest& req,
-                                   int client_fd,
+                                   plat::sock_t client_fd,
                                    const RequestContext& ctx) {
     HttpResponse denied;
     if (!require_write(ctx, denied)) return denied;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.hpp"
+#include "plat_compat.hpp"
 #include "logger.hpp"
 
 #include <atomic>
@@ -31,7 +32,7 @@ public:
 private:
     void run_loop();
 
-    UniqueFd socket_;
+    plat::SocketHandle socket_;
     uint16_t discovery_port_;
     uint16_t http_port_;
     std::string server_ip_;

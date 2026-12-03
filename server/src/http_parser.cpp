@@ -74,7 +74,7 @@ std::string HttpRequest::extract_auth_token() const {
     return {};
 }
 
-Result<std::optional<HttpRequest>> read_http_request_head(int client_fd, int header_timeout_ms) {
+Result<std::optional<HttpRequest>> read_http_request_head(plat::sock_t client_fd, int header_timeout_ms) {
     std::vector<uint8_t> buf;
     buf.reserve(4096);
 
@@ -222,7 +222,7 @@ Result<std::optional<HttpRequest>> read_http_request_head(int client_fd, int hea
     return std::optional<HttpRequest>{std::move(req)};
 }
 
-Result<std::vector<uint8_t>> read_bounded_body(int client_fd,
+Result<std::vector<uint8_t>> read_bounded_body(plat::sock_t client_fd,
                                                const HttpRequest& req,
                                                size_t max_bytes,
                                                int read_timeout_ms) {

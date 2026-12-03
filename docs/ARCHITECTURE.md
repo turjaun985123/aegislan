@@ -184,6 +184,65 @@ atomic staged uploads with a 409-on-existing overwrite policy and a
 startup staging sweep; active content served as attachments. Transport is
 plain HTTP by design — the trust boundary is the LAN.
 
+## Windows port (v2.2.0)
+
+The server builds and runs natively on Windows (MinGW-w64 GCC, CI job
+**server-windows**) from the same sources — no fork. Everything
+platform-specific sits behind two seams:
+
+* `server/src/plat_compat.hpp` — sockets (`SOCKET` vs fd, `closesocket`,
+  WSAStartup, WSA error → errno mapping), `WSAPoll` vs `poll(2)`, a
+  pollable wake channel (POSIX pipe vs a loopback TCP socket pair, since
+  Win32 pipes cannot be polled with sockets), `pread` vs
+  `ReadFile`+`OVERLAPPED`, and `sendfile` vs a 64 KiB read+send streaming
+  loop on Windows (same offset/partial-send contract; `TransmitFile` was
+  deliberately not used in v1 — the loop is simpler to prove correct).
+* Per-module backends with identical headers: `safe_vfs.cpp` (POSIX) /
+  `safe_vfs_win.cpp` (Windows), `net_utils.cpp` / `net_utils_win.cpp`
+  (getifaddrs vs GetAdaptersAddresses, same primary-interface selection).
+  Shared VFS logic (validation, decoding, MIME) lives once in
+  `safe_vfs_common.cpp`.
+
+### Windows VFS invariants
+
+The Windows `safe_vfs` backend reproduces the pinned-root jail with the
+NT handle model instead of dirfd/openat:
+
+* the vault root is held open as a `HANDLE` for the object's lifetime;
+* every component is opened with `NtCreateFile` whose
+  `OBJECT_ATTRIBUTES.RootDirectory` is the parent directory's HANDLE and
+  whose name is a single validated component — the kernel resolves the
+  name inside the already-open directory, the exact dirfd guarantee;
+* every open passes `FILE_OPEN_REPARSE_POINT` and the opened handle's
+  `FileAttributeTagInformation` is checked, so symlinks and junctions are
+  opened as themselves and refused (`SymlinkBlocked`), never followed —
+  the `O_NOFOLLOW` + `fstat` race profile, verified by the Windows unit
+  tests (outside-file symlink, directory symlink, and `mklink /J`
+  junction cases run on the Windows CI runner);
+* rename is `NtSetInformationFile(FileRenameInformation)` relative to
+  the parent handle with `ReplaceIfExists` carrying the caller's choice,
+  so NOREPLACE stays atomic like `renameat2(RENAME_NOREPLACE)`; deletes
+  open relative with `DELETE` access and set
+  `FileDispositionInformation` on the handle;
+* enumeration is `NtQueryDirectoryFile` on the directory HANDLE (no path
+  globs), and every name is classified by a handle-relative open;
+* filenames cross the boundary as UTF-8 ↔ UTF-16 through the W/NT APIs
+  only — the ANSI codepage is never involved, so Bengali/Unicode names
+  survive intact.
+
+CSPRNG on Windows is `BCryptGenRandom` with
+`BCRYPT_USE_SYSTEM_PREFERRED_RNG`, fail-closed exactly like the POSIX
+contract (any failure aborts PIN/token generation and startup). Shutdown
+is `SetConsoleCtrlHandler` → `HttpServer::stop()` → the wake channel, so
+Ctrl+C stops the server as cleanly as SIGINT/SIGTERM via signalfd do on
+POSIX.
+
+**Documented delta vs POSIX:** name matching follows the volume's case
+rules (NTFS is normally case-insensitive), where Linux is case-sensitive.
+Nothing in the escape class differs: `..`, absolute paths and
+symlink/junction escapes are rejected identically (validation first, the
+handle chain second).
+
 ## Testing overview
 
 | Suite | What it covers | How to run |
@@ -197,9 +256,13 @@ plain HTTP by design — the trust boundary is the LAN.
 CI (`.github/workflows/ci.yml`) jobs: **server** (hardened release build,
 unit tests, integration), **sanitize** (the sanitizer run above),
 **android** (debug APK, unit tests, signed release APK when signing
-secrets are configured; otherwise a debug-signed APK is staged). Tags
-matching `v*` additionally run the **publish** job. There are no local-only
-gates: what CI runs is exactly the table above.
+secrets are configured; otherwise a debug-signed APK is staged),
+**server-linux-arm64**, **server-macos**, **server-android-ndk** and
+**server-windows** (native build, unit tests including the
+symlink/junction escape cases, `--version` smoke and the same integration
+probe under msys2). Tags matching `v*` additionally run the **publish**
+job. There are no local-only gates: what CI runs is exactly the table
+above.
 
 ## Design system — "Aegis Workstation" v1
 

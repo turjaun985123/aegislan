@@ -6,19 +6,22 @@
 #include <chrono>
 #include <cstring>
 #include <ctime>
+#include <sstream>
+#if !defined(_WIN32)
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
-#include <sstream>
 #include <sys/socket.h>
 #include <unistd.h>
+#endif
 
 #include "plat_compat.hpp"
 
-#if defined(__APPLE__) && !defined(MSG_NOSIGNAL)
-// macOS has no MSG_NOSIGNAL; SIGPIPE is suppressed per-socket with
-// SO_NOSIGPIPE instead (set on accept in plat::accept_cloexec).
+#if !defined(MSG_NOSIGNAL)
+// macOS and Windows have no MSG_NOSIGNAL; on macOS SIGPIPE is suppressed
+// per-socket with SO_NOSIGPIPE (set on accept in plat::accept_cloexec),
+// and Windows sockets never raise SIGPIPE at all.
 #define MSG_NOSIGNAL 0
 #endif
 
@@ -29,7 +32,7 @@ namespace {
 [[nodiscard]] std::string http_date_now() {
     const std::time_t now = std::time(nullptr);
     std::tm tm{};
-    ::gmtime_r(&now, &tm);
+    plat::gmtime_safe(now, tm);
     std::array<char, 40> buf{};
     std::strftime(buf.data(), buf.size(), "%a, %d %b %Y %H:%M:%S GMT", &tm);
     return std::string(buf.data());
@@ -48,15 +51,24 @@ namespace {
     return out;
 }
 
-[[nodiscard]] std::string peer_ip(int fd) {
+[[nodiscard]] std::string peer_ip(plat::sock_t fd) {
     sockaddr_storage addr{};
+#if defined(_WIN32)
+    int len = sizeof(addr);
+#else
     socklen_t len = sizeof(addr);
+#endif
     if (::getpeername(fd, reinterpret_cast<sockaddr*>(&addr), &len) != 0) {
         return "unknown";
     }
     std::array<char, NI_MAXHOST> host{};
     if (::getnameinfo(reinterpret_cast<const sockaddr*>(&addr), len, host.data(),
-                      static_cast<socklen_t>(host.size()), nullptr, 0, NI_NUMERICHOST) != 0) {
+#if defined(_WIN32)
+                      static_cast<DWORD>(host.size()),
+#else
+                      static_cast<socklen_t>(host.size()),
+#endif
+                      nullptr, 0, NI_NUMERICHOST) != 0) {
         return "unknown";
     }
     return std::string(host.data());
@@ -88,13 +100,9 @@ Result<void> HttpServer::start() {
     if (!listener) return std::unexpected(listener.error());
     listener_ = std::move(*listener);
 
-    int pipe_fds[2] = {-1, -1};
-    if (plat::pipe_cloexec_nonblock(pipe_fds) != 0) {
-        return make_error(ErrorCode::IoError,
-                          std::string("pipe failed: ") + std::strerror(errno));
+    if (!stop_channel_.create()) {
+        return make_error(ErrorCode::IoError, "Unable to create the stop wake channel");
     }
-    stop_pipe_read_.reset(pipe_fds[0]);
-    stop_pipe_write_.reset(pipe_fds[1]);
 
     stopping_.store(false, std::memory_order_release);
     running_.store(true, std::memory_order_release);
@@ -115,10 +123,7 @@ Result<void> HttpServer::start() {
 
 void HttpServer::stop() {
     running_.store(false, std::memory_order_release);
-    if (stop_pipe_write_.valid()) {
-        const char token = 'x';
-        [[maybe_unused]] const ssize_t written = ::write(stop_pipe_write_.get(), &token, 1);
-    }
+    stop_channel_.signal();
 }
 
 void HttpServer::run(int signal_fd) {
@@ -128,7 +133,7 @@ void HttpServer::run(int signal_fd) {
     shutdown_workers();
 }
 
-void HttpServer::enqueue(int fd, std::string ip) {
+void HttpServer::enqueue(plat::sock_t fd, std::string ip) {
     {
         std::lock_guard lock(queue_mutex_);
         if (queue_.size() >= kMaxQueue) {
@@ -147,15 +152,16 @@ void HttpServer::enqueue(int fd, std::string ip) {
             busy.append(kBusyBody);
             size_t sent = 0;
             while (sent < busy.size()) {
-                const ssize_t n = ::send(fd, busy.data() + sent, busy.size() - sent, MSG_NOSIGNAL);
+                const ssize_t n = ::send(fd, busy.data() + sent,
+                                         static_cast<int>(busy.size() - sent), MSG_NOSIGNAL);
                 if (n > 0) {
                     sent += static_cast<size_t>(n);
                     continue;
                 }
-                if (n < 0 && errno == EINTR) continue;
+                if (n < 0 && plat::sock_errno() == EINTR) continue;
                 break;
             }
-            ::close(fd);
+            plat::close_sock(fd);
             stats_.blocked.fetch_add(1, std::memory_order_relaxed);
             return;
         }
@@ -165,47 +171,69 @@ void HttpServer::enqueue(int fd, std::string ip) {
 }
 
 void HttpServer::accept_loop(int signal_fd) {
-    std::array<pollfd, 3> fds{};
-    fds[0].fd = listener_.get();
-    fds[0].events = POLLIN;
-    fds[1].fd = signal_fd;
-    fds[1].events = POLLIN;
-    fds[2].fd = stop_pipe_read_.get();
-    fds[2].events = POLLIN;
+    // Poll set: [0] listener, [1] stop channel, [2] POSIX signalfd when
+    // present. plat::poll_sockets hides poll(2) vs WSAPoll.
+    std::array<plat::PollFd, 3> fds{};
+    size_t count = 0;
+    const size_t idx_listener = count;
+    fds[count].fd = listener_.get();
+    fds[count].want_read = true;
+    ++count;
+    const size_t idx_stop = count;
+    fds[count].fd = stop_channel_.read_handle();
+    fds[count].want_read = true;
+    ++count;
+    size_t idx_signal = count;  // == count when absent
+    if (signal_fd >= 0) {
+        idx_signal = count;
+        fds[count].fd = static_cast<plat::sock_t>(signal_fd);
+        fds[count].want_read = true;
+        ++count;
+    }
 
     uint64_t queue_full_reports = 0;
     while (running_.load(std::memory_order_acquire)) {
-        const int ready = ::poll(fds.data(), fds.size(), 1000);
+        for (size_t i = 0; i < count; ++i) {
+            fds[i].readable = false;
+            fds[i].error = false;
+            fds[i].hangup = false;
+        }
+        const int ready = plat::poll_sockets(std::span<plat::PollFd>(fds.data(), count), 1000);
         if (ready < 0) {
-            if (errno == EINTR) continue;
-            logger_.log(LogLevel::Error, "NET",
-                        std::string("poll failed: ") + std::strerror(errno));
+            if (plat::sock_errno() == EINTR) continue;
+            logger_.log(LogLevel::Error, "NET", "poll failed");
             break;
         }
         if (ready == 0) continue;
 
-        if (fds[1].revents & POLLIN) {
+        if (idx_signal < count && fds[idx_signal].readable) {
+#if !defined(_WIN32)
             uint64_t sig = 0;
             [[maybe_unused]] const ssize_t got = ::read(signal_fd, &sig, sizeof(sig));
+#endif
             logger_.log(LogLevel::Info, "LIFE", "shutdown signal received");
             break;
         }
-        if (fds[2].revents & POLLIN) {
-            char buf[16];
-            [[maybe_unused]] const ssize_t got = ::read(stop_pipe_read_.get(), buf, sizeof(buf));
+        if (fds[idx_stop].readable) {
+            stop_channel_.drain();
             break;
         }
 
-        if ((fds[0].revents & POLLIN) != 0) {
+        if (fds[idx_listener].readable) {
             for (int i = 0; i < 32; ++i) {
                 sockaddr_storage addr{};
+#if defined(_WIN32)
+                int addr_len = sizeof(addr);
+#else
                 socklen_t addr_len = sizeof(addr);
-                const int client = plat::accept_cloexec(
+#endif
+                const plat::sock_t client = plat::accept_cloexec(
                     listener_.get(), reinterpret_cast<sockaddr*>(&addr), &addr_len);
-                if (client < 0) {
-                    if (errno == EAGAIN || errno == EWOULDBLOCK) break;
-                    if (errno == EINTR) continue;
-                    if (errno == EMFILE || errno == ENFILE) {
+                if (client == plat::kInvalidSocket) {
+                    const int err = plat::sock_errno();
+                    if (err == EAGAIN || err == EWOULDBLOCK) break;
+                    if (err == EINTR) continue;
+                    if (err == EMFILE || err == ENFILE) {
                         ++queue_full_reports;
                         if (queue_full_reports % 100 == 1) {
                             logger_.log(LogLevel::Warn, "NET",
@@ -213,15 +241,14 @@ void HttpServer::accept_loop(int signal_fd) {
                         }
                         break;
                     }
-                    logger_.log(LogLevel::Warn, "NET",
-                                std::string("accept failed: ") + std::strerror(errno));
+                    logger_.log(LogLevel::Warn, "NET", "accept failed");
                     break;
                 }
                 (void)configure_client_socket(client, 30, 30);
                 enqueue(client, peer_ip(client));
             }
         }
-        if ((fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+        if (fds[idx_listener].error || fds[idx_listener].hangup) {
             logger_.log(LogLevel::Error, "NET", "listener became unavailable");
             break;
         }
@@ -245,7 +272,7 @@ void HttpServer::shutdown_workers() {
         remaining.swap(queue_);
     }
     for (auto& client : remaining) {
-        ::close(client.fd);
+        plat::close_sock(client.fd);
     }
 }
 
@@ -265,11 +292,11 @@ void HttpServer::worker_loop() {
             queue_.pop_front();
         }
         handle_connection(client.fd, client.ip);
-        ::close(client.fd);
+        plat::close_sock(client.fd);
     }
 }
 
-bool HttpServer::discard_request_body(int client_fd, const HttpRequest& req) {
+bool HttpServer::discard_request_body(plat::sock_t client_fd, const HttpRequest& req) {
     if (!req.has_content_length || req.content_length == 0) return true;
     if (req.content_length > 1024 * 1024) return false;
 
@@ -289,7 +316,7 @@ bool HttpServer::discard_request_body(int client_fd, const HttpRequest& req) {
     return true;
 }
 
-void HttpServer::handle_connection(int client_fd, std::string_view client_ip) {
+void HttpServer::handle_connection(plat::sock_t client_fd, std::string_view client_ip) {
     int served = 0;
     while (running_.load(std::memory_order_acquire) && served < 100) {
         auto head_res = read_http_request_head(client_fd, 5000);
@@ -339,7 +366,7 @@ void HttpServer::handle_connection(int client_fd, std::string_view client_ip) {
     }
 }
 
-bool HttpServer::write_response(int client_fd, HttpResponse& res, bool keep_alive) {
+bool HttpServer::write_response(plat::sock_t client_fd, HttpResponse& res, bool keep_alive) {
     std::string header;
     header.reserve(1024);
     header.append("HTTP/1.1 ");
@@ -433,7 +460,7 @@ bool HttpServer::write_response(int client_fd, HttpResponse& res, bool keep_aliv
                        std::chrono::steady_clock::now() - download_started)
                        .count() > download_deadline_sec;
         };
-        off_t offset = static_cast<off_t>(res.file_offset);
+        uint64_t offset = res.file_offset;
         uint64_t remaining = res.file_length;
         while (remaining > 0) {
             if (download_expired()) return false;
@@ -446,8 +473,10 @@ bool HttpServer::write_response(int client_fd, HttpResponse& res, bool keep_aliv
                 sent_bytes += written;
                 continue;
             }
-            if (n < 0 && errno == EINTR) continue;
-            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return false;
+            if (n < 0 && plat::sock_errno() == EINTR) continue;
+            if (n < 0 && (plat::sock_errno() == EAGAIN || plat::sock_errno() == EWOULDBLOCK)) {
+                return false;
+            }
             return false;
         }
     } else if (!res.body.empty()) {

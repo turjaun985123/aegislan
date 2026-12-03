@@ -118,15 +118,19 @@ private:
                                                                       bool percent_decode) const;
     [[nodiscard]] Result<std::string> validate_single_name(std::string_view raw_name) const;
     [[nodiscard]] Result<UniqueFd> open_dir_chain(std::span<const std::string> segments) const;
-    [[nodiscard]] Result<void> remove_dir_recursive_locked(int parent_fd,
+    // The recursive helpers take the directory handle itself (a POSIX fd
+    // wrapped in UniqueFd, a Win32 HANDLE wrapped in UniqueFd) so the same
+    // header serves both backends: safe_vfs.cpp (POSIX dirfd/openat) and
+    // safe_vfs_win.cpp (handle-relative NtCreateFile).
+    [[nodiscard]] Result<void> remove_dir_recursive_locked(const UniqueFd& parent_fd,
                                                            const std::string& name,
                                                            int depth) const;
     // W8-4 phase 1: validate a whole subtree without unlinking anything.
-    [[nodiscard]] Result<void> validate_delete_tree_locked(int dir_fd,
+    [[nodiscard]] Result<void> validate_delete_tree_locked(const UniqueFd& dir_fd,
                                                            int depth,
                                                            size_t& total_entries) const;
     // W8-1: delete orphaned staging files under dir_fd, recursively.
-    void sweep_staging_locked(int dir_fd, int depth, size_t& swept) const;
+    void sweep_staging_locked(const UniqueFd& dir_fd, int depth, size_t& swept) const;
 
     UniqueFd root_fd_;
     size_t swept_staging_count_{0};

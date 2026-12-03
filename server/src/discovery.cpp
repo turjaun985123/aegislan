@@ -1,14 +1,18 @@
 #include "discovery.hpp"
 
-#include <arpa/inet.h>
+#include "plat_compat.hpp"
+
 #include <array>
 #include <chrono>
 #include <cstring>
+#include <sstream>
+#if !defined(_WIN32)
+#include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
-#include <sstream>
 #include <sys/socket.h>
 #include <unistd.h>
+#endif
 
 #if defined(__APPLE__) && !defined(SOCK_CLOEXEC)
 // macOS does not define SOCK_CLOEXEC; the discovery socket is process-lifetime
@@ -47,15 +51,31 @@ DiscoveryService::~DiscoveryService() {
 bool DiscoveryService::start() {
     if (running_.load(std::memory_order_acquire)) return true;
 
-    UniqueFd sock(::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0));
+    if (!plat::net_init()) {
+        logger_.log(LogLevel::Warn, "DISC", "Unable to initialise networking");
+        return false;
+    }
+    plat::SocketHandle sock(::socket(AF_INET, SOCK_DGRAM
+#if !defined(_WIN32)
+                                     | SOCK_CLOEXEC
+#endif
+                                     ,
+                                     0));
     if (!sock.valid()) {
         logger_.log(LogLevel::Warn, "DISC", "Unable to create discovery socket");
         return false;
     }
 
     const int yes = 1;
+#if defined(_WIN32)
+    (void)::setsockopt(sock.get(), SOL_SOCKET, SO_REUSEADDR,
+                       reinterpret_cast<const char*>(&yes), sizeof(yes));
+    (void)::setsockopt(sock.get(), SOL_SOCKET, SO_BROADCAST,
+                       reinterpret_cast<const char*>(&yes), sizeof(yes));
+#else
     (void)::setsockopt(sock.get(), SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
     (void)::setsockopt(sock.get(), SOL_SOCKET, SO_BROADCAST, &yes, sizeof(yes));
+#endif
 
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
@@ -64,7 +84,12 @@ bool DiscoveryService::start() {
     if (::bind(sock.get(), reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
         logger_.log(LogLevel::Warn, "DISC",
                     std::string("Discovery port ") + std::to_string(discovery_port_) +
-                        " unavailable: " + std::strerror(errno));
+                        " unavailable: " +
+#if defined(_WIN32)
+                        "winsock error " + std::to_string(::WSAGetLastError()));
+#else
+                        std::strerror(errno));
+#endif
         return false;
     }
 
@@ -95,21 +120,28 @@ void DiscoveryService::run_loop() {
     auto last = std::chrono::steady_clock::now();
 
     while (running_.load(std::memory_order_acquire)) {
-        pollfd pfd{};
+        plat::PollFd pfd{};
         pfd.fd = socket_.get();
-        pfd.events = POLLIN;
-        const int ready = ::poll(&pfd, 1, 500);
+        pfd.want_read = true;
+        const int ready = plat::poll_sockets(std::span<plat::PollFd>(&pfd, 1), 500);
         if (!running_.load(std::memory_order_acquire)) break;
         if (ready < 0) {
-            if (errno == EINTR) continue;
+            if (plat::sock_errno() == EINTR) continue;
             break;
         }
         if (ready == 0) continue;
 
         sockaddr_in sender{};
+#if defined(_WIN32)
+        int sender_len = sizeof(sender);
+        const int n = ::recvfrom(socket_.get(), buffer.data(),
+                                 static_cast<int>(buffer.size()) - 1, 0,
+                                 reinterpret_cast<sockaddr*>(&sender), &sender_len);
+#else
         socklen_t sender_len = sizeof(sender);
         const ssize_t n = ::recvfrom(socket_.get(), buffer.data(), buffer.size() - 1, 0,
                                      reinterpret_cast<sockaddr*>(&sender), &sender_len);
+#endif
         if (n <= 0) continue;
         std::string_view request(buffer.data(), static_cast<size_t>(n));
         while (!request.empty() &&
@@ -143,8 +175,13 @@ void DiscoveryService::run_loop() {
              << ",\"url\":\"http://" << server_ip_ << ':' << http_port_ << "\"}";
         const std::string reply = json.str();
 
+#if defined(_WIN32)
+        (void)::sendto(socket_.get(), reply.data(), static_cast<int>(reply.size()), 0,
+                       reinterpret_cast<const sockaddr*>(&sender), sender_len);
+#else
         (void)::sendto(socket_.get(), reply.data(), reply.size(), 0,
                        reinterpret_cast<const sockaddr*>(&sender), sender_len);
+#endif
     }
 }
 

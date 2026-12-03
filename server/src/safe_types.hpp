@@ -6,9 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <dirent.h>
 #include <expected>
-#include <fcntl.h>
 #include <iomanip>
 #include <memory>
 #include <optional>
@@ -16,12 +14,31 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <vector>
+
+#if defined(_WIN32)
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <bcrypt.h>     // BCryptGenRandom (csprng_bytes)
+#include <sys/types.h>  // MinGW ssize_t / off_t
+
+#else  // POSIX
+
+#include <dirent.h>
+#include <fcntl.h>
 #include <sys/random.h>
 #if defined(__ANDROID__)
 #include <sys/syscall.h>  // SYS_getrandom for API < 28 (see csprng_bytes)
 #endif
 #include <unistd.h>
-#include <vector>
+
+#endif
 
 namespace aegislan {
 
@@ -58,7 +75,56 @@ using Result = std::expected<T, Error>;
     return std::unexpected<Error>(Error{code, std::move(msg)});
 }
 
-// Move-only RAII POSIX file descriptor wrapper (Rust OwnedFd equivalent).
+// Move-only RAII file-handle wrapper (Rust OwnedFd equivalent). POSIX:
+// an int descriptor closed with close(2). Windows: a Win32 HANDLE closed
+// with CloseHandle — on Windows every SafeVfs handle comes from
+// NtCreateFile/CreateFileW (see safe_vfs_win.cpp), never from the CRT, so
+// HANDLE is the one true representation there.
+#if defined(_WIN32)
+
+class UniqueFd {
+public:
+    UniqueFd() noexcept = default;
+    explicit UniqueFd(HANDLE handle) noexcept : handle_(handle) {}
+
+    ~UniqueFd() { reset(); }
+
+    UniqueFd(const UniqueFd&) = delete;
+    UniqueFd& operator=(const UniqueFd&) = delete;
+
+    UniqueFd(UniqueFd&& other) noexcept : handle_(other.release()) {}
+    UniqueFd& operator=(UniqueFd&& other) noexcept {
+        if (this != &other) {
+            reset(other.release());
+        }
+        return *this;
+    }
+
+    [[nodiscard]] HANDLE get() const noexcept { return handle_; }
+    [[nodiscard]] bool valid() const noexcept {
+        return handle_ != nullptr && handle_ != INVALID_HANDLE_VALUE;
+    }
+    explicit operator bool() const noexcept { return valid(); }
+
+    [[nodiscard]] HANDLE release() noexcept {
+        const HANDLE tmp = handle_;
+        handle_ = INVALID_HANDLE_VALUE;
+        return tmp;
+    }
+
+    void reset(HANDLE next = INVALID_HANDLE_VALUE) noexcept {
+        if (valid()) {
+            ::CloseHandle(handle_);
+        }
+        handle_ = next;
+    }
+
+private:
+    HANDLE handle_{INVALID_HANDLE_VALUE};
+};
+
+#else  // POSIX
+
 class UniqueFd {
 public:
     UniqueFd() noexcept = default;
@@ -110,6 +176,8 @@ struct DirDeleter {
 };
 using UniqueDir = std::unique_ptr<DIR, DirDeleter>;
 
+#endif  // _WIN32
+
 // Constant-time byte comparison to eliminate timing side channels on PINs/tokens.
 [[nodiscard]] inline bool ct_equal(std::string_view a, std::string_view b) noexcept {
     const size_t max_len = std::max(a.size(), b.size());
@@ -127,6 +195,24 @@ using UniqueDir = std::unique_ptr<DIR, DirDeleter>;
 // Fail-closed: any path that cannot produce full-strength bytes returns
 // false; there is no weak fallback anywhere.
 [[nodiscard]] inline bool csprng_bytes(std::span<uint8_t> out) noexcept {
+#if defined(_WIN32)
+    // Windows: BCryptGenRandom over the system-preferred CNG RNG — the
+    // same fail-closed contract as POSIX: any failure returns false, and
+    // there is no weaker fallback (no rand(), no time/PID mixing).
+    size_t offset = 0;
+    while (offset < out.size()) {
+        const size_t remaining = out.size() - offset;
+        const ULONG chunk = static_cast<ULONG>(
+            remaining > (1UL << 20) ? (1UL << 20) : remaining);
+        const NTSTATUS status = ::BCryptGenRandom(
+            nullptr, out.data() + offset, chunk, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+        if (status < 0) {  // NTSTATUS: negative values are errors
+            return false;
+        }
+        offset += chunk;
+    }
+    return true;
+#else
     size_t offset = 0;
 #if defined(__APPLE__)
     // macOS has no getrandom(); getentropy(2) is the kernel CSPRNG entry
@@ -180,6 +266,7 @@ using UniqueDir = std::unique_ptr<DIR, DirDeleter>;
         return false;
     }
     return true;
+#endif  // _WIN32
 }
 
 [[nodiscard]] inline std::string bytes_to_hex(std::span<const uint8_t> bytes) {

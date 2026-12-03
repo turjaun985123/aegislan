@@ -1,5 +1,7 @@
 #include "logger.hpp"
 
+#include "plat_compat.hpp"
+
 #include <cstdio>
 #include <ctime>
 #include <iomanip>
@@ -25,8 +27,8 @@ struct TimeParts {
 
     std::tm local_tm{};
     std::tm utc_tm{};
-    ::localtime_r(&secs, &local_tm);
-    ::gmtime_r(&secs, &utc_tm);
+    (void)plat::localtime_safe(secs, local_tm);
+    (void)plat::gmtime_safe(secs, utc_tm);
 
     std::array<char, 32> hms_buf{};
     std::snprintf(hms_buf.data(), hms_buf.size(), "%02d:%02d:%02d.%03d",

@@ -338,10 +338,83 @@ jobs:
             dist/aegislan-android-server-arm64.sha256
           if-no-files-found: error
 
+  server-windows:
+    name: Server (Windows x86_64)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-python
+
+      - name: Toolchain
+        shell: msys2 {0}
+        run: |
+          g++ --version
+          uname -m
+          python3 --version
+
+      - name: Build (CMake, MinGW-w64 GCC)
+        shell: msys2 {0}
+        run: |
+          cmake -S server -B server/build-win -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build server/build-win -j3
+
+      - name: Unit tests (native Windows, incl. symlink/junction escape cases)
+        shell: msys2 {0}
+        run: |
+          mkdir -p server/build-tests
+          g++ -std=c++23 -O1 -Iserver/src -Iserver/build-win \
+            server/tests/test_core.cpp server/src/safe_vfs_win.cpp server/src/safe_vfs_common.cpp \
+            server/src/http_parser.cpp server/src/net_utils_win.cpp server/src/logger.cpp \
+            -o server/build-tests/aegislan_tests.exe -lws2_32 -lbcrypt -lntdll -liphlpapi
+          g++ -std=c++23 -O1 -Iserver/src -Iserver/build-win \
+            server/tests/test_auth.cpp server/src/auth.cpp server/src/logger.cpp \
+            server/src/net_utils_win.cpp \
+            -o server/build-tests/test_auth.exe -lws2_32 -lbcrypt -lntdll -liphlpapi
+          server/build-tests/aegislan_tests.exe
+          server/build-tests/test_auth.exe
+
+      - name: Smoke check (the exe actually runs)
+        shell: msys2 {0}
+        run: |
+          server/build-win/aegislan.exe --version
+          file server/build-win/aegislan.exe
+
+      - name: Integration probe (msys2 bash, curl, python3)
+        shell: msys2 {0}
+        run: |
+          AEGISLAN_BIN="$PWD/server/build-win/aegislan.exe" bash server/tests/integration.sh
+
+      - name: Package binary
+        shell: msys2 {0}
+        run: |
+          mkdir -p dist
+          cp server/build-win/aegislan.exe dist/
+          powershell -NoProfile -Command "Compress-Archive -Path dist/aegislan.exe -DestinationPath dist/aegislan-windows-x86_64.zip"
+          sha256sum dist/aegislan-windows-x86_64.zip > dist/aegislan-windows-x86_64.sha256
+          cat dist/aegislan-windows-x86_64.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aegislan-windows
+          path: |
+            dist/aegislan-windows-x86_64.zip
+            dist/aegislan-windows-x86_64.sha256
+          if-no-files-found: error
+
   publish:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [server, server-linux-arm64, server-macos, server-android-ndk, android]
+    needs: [server, server-linux-arm64, server-macos, server-windows, server-android-ndk, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -361,6 +434,7 @@ jobs:
             aegislan-linux/aegislan-linux-x86_64.tar.gz \
             aegislan-linux-arm64/aegislan-linux-arm64.tar.gz \
             aegislan-macos-arm64/aegislan-macos-arm64.tar.gz \
+            aegislan-windows/aegislan-windows-x86_64.zip \
             aegislan-android-server-arm64/aegislan-android-server-arm64.tar.gz \
             aegislan-android/aegislan-android-arm64-v8a.apk \
             aegislan-android/aegislan-android-armeabi-v7a.apk \
@@ -383,11 +457,13 @@ jobs:
             | Linux PC (Intel/AMD 64-bit) | `aegislan-linux-x86_64.tar.gz` |
             | Linux ARM64 (Raspberry Pi, ARM servers) | `aegislan-linux-arm64.tar.gz` |
             | macOS (Apple Silicon) | `aegislan-macos-arm64.tar.gz` |
+            | Windows PC (64-bit) | `aegislan-windows-x86_64.zip` |
             | Run the server itself on an Android phone (Termux / adb shell) | `aegislan-android-server-arm64.tar.gz` |
 
             All APKs are signed with the same release key as v2.0.0 and update it in place.
-            Windows is not in this release: the server's file-access layer is built on POSIX
-            dirfd/openat semantics with no Win32 equivalent — tracked as a scoped follow-up.
+            New in v2.2.0: the Windows server build. Its file-access layer is a native
+            handle-relative backend with the same pinned-root, symlink/junction-escape
+            invariants as the POSIX build (see docs/ARCHITECTURE.md).
           files: |
             release/aegislan-linux/aegislan-linux-x86_64.tar.gz
             release/aegislan-linux/aegislan-linux-x86_64.sha256
@@ -395,6 +471,8 @@ jobs:
             release/aegislan-linux-arm64/aegislan-linux-arm64.sha256
             release/aegislan-macos-arm64/aegislan-macos-arm64.tar.gz
             release/aegislan-macos-arm64/aegislan-macos-arm64.sha256
+            release/aegislan-windows/aegislan-windows-x86_64.zip
+            release/aegislan-windows/aegislan-windows-x86_64.sha256
             release/aegislan-android-server-arm64/aegislan-android-server-arm64.tar.gz
             release/aegislan-android-server-arm64/aegislan-android-server-arm64.sha256
             release/aegislan-android/aegislan-android-arm64-v8a.apk

@@ -27,6 +27,18 @@ add_custom_command(
 
 add_custom_target(aegislan_web_assets DEPENDS ${WEB_HEADER})
 
+# Platform backends: safe_vfs and net_utils each have a POSIX and a
+# Windows implementation behind the same headers (see plat_compat.hpp).
+# Exactly one of each pair is compiled per platform; the shared VFS logic
+# lives in safe_vfs_common.cpp on both.
+if(WIN32)
+    set(AEGISLAN_VFS_BACKEND src/safe_vfs_win.cpp)
+    set(AEGISLAN_NET_BACKEND src/net_utils_win.cpp)
+else()
+    set(AEGISLAN_VFS_BACKEND src/safe_vfs.cpp)
+    set(AEGISLAN_NET_BACKEND src/net_utils.cpp)
+endif()
+
 add_executable(aegislan
     ${WEB_HEADER}
     src/auth.cpp
@@ -35,10 +47,11 @@ add_executable(aegislan
     src/http_server.cpp
     src/logger.cpp
     src/main.cpp
-    src/net_utils.cpp
     src/qr.cpp
     src/router.cpp
-    src/safe_vfs.cpp)
+    src/safe_vfs_common.cpp
+    ${AEGISLAN_NET_BACKEND}
+    ${AEGISLAN_VFS_BACKEND})
 
 target_include_directories(aegislan PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_BINARY_DIR})
 target_compile_options(aegislan PRIVATE
@@ -57,6 +70,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_options(aegislan PRIVATE -Wl,-z,relro,-z,now,-z,noexecstack -Wl,--as-needed)
 endif()
 target_link_libraries(aegislan PRIVATE Threads::Threads)
+if(WIN32)
+    # Winsock, BCrypt (CSPRNG), the NT native API (handle-relative VFS
+    # opens) and IP Helper (adapter enumeration for discovery).
+    target_link_libraries(aegislan PRIVATE ws2_32 bcrypt ntdll iphlpapi)
+    target_compile_definitions(aegislan PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+endif()
 add_dependencies(aegislan aegislan_web_assets)
 
 install(TARGETS aegislan RUNTIME DESTINATION bin)

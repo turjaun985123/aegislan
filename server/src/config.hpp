@@ -14,7 +14,7 @@
 namespace aegislan {
 
 inline constexpr std::string_view kAppName = "AegisLAN";
-inline constexpr std::string_view kAppVersion = "2.1.0";
+inline constexpr std::string_view kAppVersion = "2.2.0";
 inline constexpr uint16_t kDefaultHttpPort = 8080;
 inline constexpr uint16_t kDiscoveryPort = 53539;
 inline constexpr uint64_t kDefaultMaxUploadBytes = 512ULL * 1024ULL * 1024ULL;  // 512 MiB

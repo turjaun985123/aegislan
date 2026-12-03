@@ -12,7 +12,7 @@ AUTH_TEST_BIN := $(BUILD)/test_auth
 WEB_HDR  := $(BUILD)/web_assets.hpp
 EMBED    := ../tools/embed_web.py
 
-SRCS := $(wildcard $(SRC_DIR)/*.cpp)
+SRCS := $(filter-out $(SRC_DIR)/%_win.cpp,$(wildcard $(SRC_DIR)/*.cpp))
 OBJS := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD)/%.o,$(SRCS))
 DEPS := $(OBJS:.o=.d)
 
@@ -78,7 +78,7 @@ $(WEB_HDR): $(EMBED) $(wildcard $(WEB_DIR)/*)
 
 $(TEST_BIN): tests/test_core.cpp $(WEB_HDR)
 	@mkdir -p $(BUILD)
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) tests/test_core.cpp $(SRC_DIR)/safe_vfs.cpp \
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) tests/test_core.cpp $(SRC_DIR)/safe_vfs.cpp $(SRC_DIR)/safe_vfs_common.cpp \
 		$(SRC_DIR)/http_parser.cpp $(SRC_DIR)/net_utils.cpp $(SRC_DIR)/logger.cpp \
 		-o $@ $(LDFLAGS)
 

@@ -119,7 +119,7 @@ std::string local_hostname() {
     return "aegislan-host";
 }
 
-Result<UniqueFd> create_tcp_listener(std::string_view bind_host, uint16_t port) {
+Result<plat::SocketHandle> create_tcp_listener(std::string_view bind_host, uint16_t port) {
     struct addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
@@ -143,7 +143,7 @@ Result<UniqueFd> create_tcp_listener(std::string_view bind_host, uint16_t port) 
 
     int last_errno = 0;
     for (const struct addrinfo* rp = res.get(); rp != nullptr; rp = rp->ai_next) {
-        UniqueFd fd(::socket(rp->ai_family,
+        plat::SocketHandle fd(::socket(rp->ai_family,
                              rp->ai_socktype | SOCK_CLOEXEC | SOCK_NONBLOCK,
                              rp->ai_protocol));
         if (!fd.valid()) {
@@ -180,7 +180,7 @@ Result<UniqueFd> create_tcp_listener(std::string_view bind_host, uint16_t port) 
                           " (" + std::strerror(last_errno) + ")");
 }
 
-bool configure_client_socket(int fd, int recv_timeout_sec, int send_timeout_sec) noexcept {
+bool configure_client_socket(plat::sock_t fd, int recv_timeout_sec, int send_timeout_sec) noexcept {
     struct timeval rtv{};
     rtv.tv_sec = recv_timeout_sec;
     rtv.tv_usec = 0;
@@ -195,7 +195,7 @@ bool configure_client_socket(int fd, int recv_timeout_sec, int send_timeout_sec)
     return r1 == 0 && r2 == 0;
 }
 
-Result<size_t> recv_some_timeout(int fd, std::span<uint8_t> buf, int timeout_ms) {
+Result<size_t> recv_some_timeout(plat::sock_t fd, std::span<uint8_t> buf, int timeout_ms) {
     while (true) {
         struct pollfd pfd{};
         pfd.fd = fd;
@@ -226,7 +226,7 @@ Result<size_t> recv_some_timeout(int fd, std::span<uint8_t> buf, int timeout_ms)
     }
 }
 
-Result<void> send_all(int fd, std::span<const uint8_t> data) {
+Result<void> send_all(plat::sock_t fd, std::span<const uint8_t> data) {
     size_t sent = 0;
     while (sent < data.size()) {
         const ssize_t n = ::send(fd, data.data() + sent, data.size() - sent, MSG_NOSIGNAL);
@@ -244,7 +244,7 @@ Result<void> send_all(int fd, std::span<const uint8_t> data) {
     return {};
 }
 
-Result<void> send_all_str(int fd, std::string_view text) {
+Result<void> send_all_str(plat::sock_t fd, std::string_view text) {
     return send_all(fd, std::span<const uint8_t>(
                             reinterpret_cast<const uint8_t*>(text.data()), text.size()));
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "plat_compat.hpp"
 #include "safe_types.hpp"
 
 #include <cstdint>
@@ -42,12 +43,12 @@ struct ByteRange {
 // Reads and validates HTTP/1.1 request line and headers from client socket.
 // Returns std::nullopt on clean EOF before any bytes arrive (keep-alive close).
 [[nodiscard]] Result<std::optional<HttpRequest>> read_http_request_head(
-    int client_fd,
+    plat::sock_t client_fd,
     int header_timeout_ms = 5000);
 
 // Reads exact Content-Length bytes into out (capped at max_bytes) using leftover_body first.
 [[nodiscard]] Result<std::vector<uint8_t>> read_bounded_body(
-    int client_fd,
+    plat::sock_t client_fd,
     const HttpRequest& req,
     size_t max_bytes,
     int read_timeout_ms = 10000);

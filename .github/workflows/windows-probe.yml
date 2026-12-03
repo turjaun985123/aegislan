@@ -1,10 +1,10 @@
 name: Windows Port Probe
 
-# Evidence-gathering only — NOT part of CI or releases. The server is built
-# on POSIX dirfd/openat (safe_vfs), signalfd, getrandom and BSD sockets;
-# this workflow documents exactly where a MinGW build stops, so the Windows
-# port can be scoped from compiler output instead of guesses. It is
-# expected to FAIL until a real Win32 backend for safe_vfs exists.
+# SUPERSEDED by the server-windows job in ci.yml (v2.2.0 Windows port).
+# Kept for history: this probe originally documented exactly where a MinGW
+# build stopped before the Win32 safe_vfs backend existed (every TU died at
+# safe_types.hpp's sys/random.h). Dispatch it only to re-check that the
+# plain CMake build still configures on a clean runner.
 
 on:
   workflow_dispatch:

@@ -30,7 +30,7 @@ public:
 
     // client_fd is required only for streaming uploads.
     [[nodiscard]] HttpResponse handle(const HttpRequest& req,
-                                      int client_fd,
+                                      plat::sock_t client_fd,
                                       std::string_view client_ip);
 
     [[nodiscard]] bool host_allowed(std::string_view host_header) const;
@@ -69,17 +69,17 @@ private:
     [[nodiscard]] bool rate_limit_ok(std::string_view client_ip);
 
     [[nodiscard]] HttpResponse route(const HttpRequest& req,
-                                     int client_fd,
+                                     plat::sock_t client_fd,
                                      std::string_view client_ip,
                                      const RequestContext& ctx);
 
     [[nodiscard]] HttpResponse handle_info(const HttpRequest& req, const RequestContext& ctx);
     [[nodiscard]] HttpResponse handle_session(const HttpRequest& req, const RequestContext& ctx);
     [[nodiscard]] HttpResponse handle_auth(const HttpRequest& req,
-                                           int client_fd,
+                                           plat::sock_t client_fd,
                                            std::string_view client_ip);
     [[nodiscard]] HttpResponse handle_pair(const HttpRequest& req,
-                                           int client_fd,
+                                           plat::sock_t client_fd,
                                            std::string_view client_ip);
     [[nodiscard]] HttpResponse handle_pair_ticket(const HttpRequest& req,
                                                   std::string_view client_ip,
@@ -90,14 +90,14 @@ private:
     [[nodiscard]] HttpResponse handle_file(const HttpRequest& req, const RequestContext& ctx);
     [[nodiscard]] HttpResponse handle_preview(const HttpRequest& req, const RequestContext& ctx);
     [[nodiscard]] HttpResponse handle_upload(const HttpRequest& req,
-                                             int client_fd,
+                                             plat::sock_t client_fd,
                                              std::string_view client_ip,
                                              const RequestContext& ctx);
     [[nodiscard]] HttpResponse handle_mkdir(const HttpRequest& req,
-                                            int client_fd,
+                                            plat::sock_t client_fd,
                                             const RequestContext& ctx);
     [[nodiscard]] HttpResponse handle_rename(const HttpRequest& req,
-                                             int client_fd,
+                                             plat::sock_t client_fd,
                                              const RequestContext& ctx);
     [[nodiscard]] HttpResponse handle_delete(const HttpRequest& req, std::string_view client_ip,
                                              const RequestContext& ctx);

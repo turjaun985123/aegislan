@@ -5,6 +5,7 @@
 #include "safe_types.hpp"
 #include "safe_vfs.hpp"
 
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -12,7 +13,11 @@
 #include <string>
 #include <vector>
 
+#if defined(_WIN32)
+#include <process.h>  // _getpid
+#else
 #include <unistd.h>
+#endif
 
 namespace {
 
@@ -45,6 +50,14 @@ void expect_error(const aegislan::Result<T>& result,
                   << result.error().message << ")\n";
         ++g_failures;
     }
+}
+
+[[nodiscard]] int test_pid() {
+#if defined(_WIN32)
+    return ::_getpid();
+#else
+    return ::getpid();
+#endif
 }
 
 void write_file(const std::filesystem::path& path, std::string_view content) {
@@ -144,7 +157,7 @@ void test_vfs() {
 
     const std::filesystem::path root =
         std::filesystem::temp_directory_path() /
-        ("aegislan-test-" + std::to_string(::getpid()));
+        ("aegislan-test-" + std::to_string(test_pid()));
     std::error_code ec;
     std::filesystem::remove_all(root, ec);
     std::filesystem::create_directories(root / "Photos", ec);
@@ -195,13 +208,78 @@ void test_vfs() {
     expect_error(vfs.open_file_for_read("/.hidden"), ErrorCode::HiddenBlocked, "hidden file");
     expect_error(vfs.open_file_for_read("/Photos"), ErrorCode::NotRegularFile, "directory as file");
 
-    // Symlink escape must be refused, not followed.
+    // Symlink escape must be refused, not followed. The target is a real
+    // file OUTSIDE the vault root (portable form of the original
+    // /etc/passwd case, and a stronger one: the target exists).
+    const std::filesystem::path outside =
+        std::filesystem::temp_directory_path() /
+        ("aegislan-test-outside-" + std::to_string(test_pid()) + ".txt");
+    write_file(outside, "outside the vault");
     std::error_code link_ec;
-    std::filesystem::create_symlink("/etc/passwd", root / "escape", link_ec);
+    std::filesystem::create_symlink(outside, root / "escape", link_ec);
     if (!link_ec) {
         auto escape = vfs.open_file_for_read("/escape");
         CHECK(!escape.has_value());
+        // The link must not appear in listings either.
+        auto listing = vfs.list_directory("/");
+        CHECK(listing.has_value());
+        if (listing) {
+            bool saw_escape = false;
+            for (const auto& entry : *listing) {
+                if (entry.name == "escape") saw_escape = true;
+            }
+            CHECK(!saw_escape);
+        }
+        std::filesystem::remove(root / "escape", ec);
+    } else {
+        // Visible in CI logs: a skipped escape test must never be silent.
+        std::cout << "NOTE: symlink creation unavailable (" << link_ec.message()
+                  << "); escape cases skipped on this platform\n";
     }
+
+#if defined(_WIN32)
+    // Directory symlink pointing outside: opening through it and listing
+    // it must both be refused (junctions are covered below).
+    const std::filesystem::path outside_dir =
+        std::filesystem::temp_directory_path() /
+        ("aegislan-test-outdir-" + std::to_string(test_pid()));
+    std::filesystem::create_directories(outside_dir, ec);
+    write_file(outside_dir / "loot.txt", "loot");
+    std::error_code dlink_ec;
+    std::filesystem::create_directory_symlink(outside_dir, root / "dirlink", dlink_ec);
+    if (!dlink_ec) {
+        CHECK(!vfs.open_file_for_read("/dirlink/loot.txt").has_value());
+        CHECK(!vfs.list_directory("/dirlink").has_value());
+        auto listing = vfs.list_directory("/");
+        CHECK(listing.has_value());
+        if (listing) {
+            bool saw_link = false;
+            for (const auto& entry : *listing) {
+                if (entry.name == "dirlink") saw_link = true;
+            }
+            CHECK(!saw_link);
+        }
+        std::filesystem::remove(root / "dirlink", ec);
+    } else {
+        std::cout << "NOTE: directory symlink creation unavailable (" << dlink_ec.message()
+                  << "); dirlink cases skipped\n";
+    }
+
+    // Junction (mklink /J needs no privilege): same expectations.
+    {
+        const std::string cmd = "cmd /c mklink /J \"" + (root / "junction").string() +
+                                "\" \"" + outside_dir.string() + "\" >nul 2>&1";
+        if (std::system(cmd.c_str()) == 0 && std::filesystem::exists(root / "junction")) {
+            CHECK(!vfs.open_file_for_read("/junction/loot.txt").has_value());
+            CHECK(!vfs.list_directory("/junction").has_value());
+            std::filesystem::remove(root / "junction", ec);
+        } else {
+            std::cout << "NOTE: junction creation via mklink unavailable; junction cases skipped\n";
+        }
+    }
+    std::filesystem::remove_all(outside_dir, ec);
+#endif
+    std::filesystem::remove(outside, ec);
 
     // Atomic upload: invisible until commit, then readable.
     auto upload = vfs.begin_atomic_upload("/", "upload.txt");
@@ -253,7 +331,7 @@ void test_staging_sweep() {
 
     const std::filesystem::path root =
         std::filesystem::temp_directory_path() /
-        ("aegislan-test-sweep-" + std::to_string(::getpid()));
+        ("aegislan-test-sweep-" + std::to_string(test_pid()));
     std::error_code ec;
     std::filesystem::remove_all(root, ec);
     std::filesystem::create_directories(root / "Sub", ec);
@@ -294,7 +372,7 @@ void test_rename_noreplace() {
 
     const std::filesystem::path root =
         std::filesystem::temp_directory_path() /
-        ("aegislan-test-rename-" + std::to_string(::getpid()));
+        ("aegislan-test-rename-" + std::to_string(test_pid()));
     std::error_code ec;
     std::filesystem::remove_all(root, ec);
     std::filesystem::create_directories(root, ec);
@@ -327,7 +405,7 @@ void test_atomic_upload_no_overwrite() {
 
     const std::filesystem::path root =
         std::filesystem::temp_directory_path() /
-        ("aegislan-test-noreplace-" + std::to_string(::getpid()));
+        ("aegislan-test-noreplace-" + std::to_string(test_pid()));
     std::error_code ec;
     std::filesystem::remove_all(root, ec);
     std::filesystem::create_directories(root, ec);
@@ -367,7 +445,7 @@ void test_list_complete() {
 
     const std::filesystem::path root =
         std::filesystem::temp_directory_path() /
-        ("aegislan-test-list-" + std::to_string(::getpid()));
+        ("aegislan-test-list-" + std::to_string(test_pid()));
     std::error_code ec;
     std::filesystem::remove_all(root, ec);
     std::filesystem::create_directories(root / "Many", ec);

@@ -5,6 +5,7 @@
 #include "http_types.hpp"
 #include "logger.hpp"
 #include "net_utils.hpp"
+#include "plat_compat.hpp"
 #include "router.hpp"
 #include "safe_vfs.hpp"
 
@@ -34,6 +35,9 @@ public:
     ~HttpServer();
 
     [[nodiscard]] Result<void> start();
+    // signal_fd is a POSIX signalfd on POSIX platforms; pass -1 elsewhere
+    // (Windows shutdown arrives through stop(), driven by the console
+    // control handler in main).
     void run(int signal_fd = -1);
     void stop();
 
@@ -43,16 +47,16 @@ public:
 
 private:
     struct PendingClient {
-        int fd{-1};
+        plat::sock_t fd{plat::kInvalidSocket};
         std::string ip;
     };
 
     void accept_loop(int signal_fd);
     void worker_loop();
-    void handle_connection(int client_fd, std::string_view client_ip);
-    [[nodiscard]] bool write_response(int client_fd, HttpResponse& res, bool keep_alive);
-    [[nodiscard]] bool discard_request_body(int client_fd, const HttpRequest& req);
-    void enqueue(int fd, std::string ip);
+    void handle_connection(plat::sock_t client_fd, std::string_view client_ip);
+    [[nodiscard]] bool write_response(plat::sock_t client_fd, HttpResponse& res, bool keep_alive);
+    [[nodiscard]] bool discard_request_body(plat::sock_t client_fd, const HttpRequest& req);
+    void enqueue(plat::sock_t fd, std::string ip);
     void shutdown_workers();
 
     const ServerConfig& cfg_;
@@ -60,9 +64,8 @@ private:
     ServerStats stats_;
     Router router_;
 
-    UniqueFd listener_;
-    UniqueFd stop_pipe_read_;
-    UniqueFd stop_pipe_write_;
+    plat::SocketHandle listener_;
+    plat::WakeChannel stop_channel_;
     std::atomic<bool> running_{false};
     std::atomic<bool> stopping_{false};
 

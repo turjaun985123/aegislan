@@ -4,6 +4,7 @@
 #include "http_server.hpp"
 #include "logger.hpp"
 #include "net_utils.hpp"
+#include "plat_compat.hpp"
 #include "qr.hpp"
 #include "safe_vfs.hpp"
 
@@ -15,19 +16,28 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#if !defined(_WIN32)
 #include <fcntl.h>
+#endif
 #include <iostream>
 #include <memory>
 #include <optional>
+#if !defined(_WIN32)
 #include <pthread.h>
+#endif
 #include <sstream>
 #include <string>
-#if !defined(__APPLE__)
-#include <sys/signalfd.h>
-#else
+#if defined(_WIN32)
+// No signalfd and no POSIX signal mask on Windows: shutdown arrives via a
+// console control handler (below) that pokes the server's wake channel.
+#elif defined(__APPLE__)
 #include <thread>  // macOS: sigwait thread + pipe stands in for signalfd
+#else
+#include <sys/signalfd.h>
 #endif
+#if !defined(_WIN32)
 #include <unistd.h>
+#endif
 #include <vector>
 
 namespace {
@@ -281,6 +291,23 @@ void print_startup_card(const Paint& paint,
     }
 }
 
+#if defined(_WIN32)
+// The console control handler runs on its own thread; it only touches an
+// atomic pointer and HttpServer::stop() (an atomic store + a non-blocking
+// wake-channel send), which is safe from that context.
+std::atomic<HttpServer*> g_ctrl_server{nullptr};
+
+BOOL WINAPI console_ctrl_handler(DWORD type) {
+    if (type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT || type == CTRL_CLOSE_EVENT) {
+        if (auto* server = g_ctrl_server.load(std::memory_order_acquire)) {
+            server->stop();
+        }
+        return TRUE;
+    }
+    return FALSE;
+}
+#endif
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -288,11 +315,22 @@ int main(int argc, char** argv) {
     // process via SIGPIPE. Ignore it at the very top of main — before any
     // socket exists — and also block it in the signal mask set up below
     // (belt and braces). send()/write() then fail with EPIPE instead.
+#if !defined(_WIN32)
     std::signal(SIGPIPE, SIG_IGN);
+#endif
+#if defined(_WIN32)
+    // Winsock must be up before any socket (or CSPRNG-adjacent networking
+    // helper) runs; failure here is fatal, like a missing CSPRNG.
+    if (!plat::net_init()) {
+        std::cerr << "error: Winsock initialisation failed\n";
+        return 1;
+    }
+    ::SetConsoleCtrlHandler(&console_ctrl_handler, TRUE);
+#endif
 
     auto parsed = parse_cli_args(argc, argv);
     if (!parsed) {
-        const bool color = ::isatty(STDOUT_FILENO) != 0 && std::getenv("NO_COLOR") == nullptr;
+        const bool color = plat::stdout_is_tty() && std::getenv("NO_COLOR") == nullptr;
         const Paint paint{color};
         std::cerr << paint.red("error: ") << parsed.error().message << "\n\n";
         std::cerr << "Try " << paint.teal("aegislan --help") << " for usage.\n";
@@ -301,7 +339,7 @@ int main(int argc, char** argv) {
 
     ServerConfig cfg = std::move(*parsed);
     if (cfg.show_help) {
-        const bool color = ::isatty(STDOUT_FILENO) != 0 && std::getenv("NO_COLOR") == nullptr;
+        const bool color = plat::stdout_is_tty() && std::getenv("NO_COLOR") == nullptr;
         print_help(Paint{color});
         return 0;
     }
@@ -310,7 +348,7 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    const bool color = ::isatty(STDOUT_FILENO) != 0 && !cfg.no_color;
+    const bool color = plat::stdout_is_tty() && !cfg.no_color;
     const Paint paint{color};
 
     // W8: block SIGINT/SIGTERM/SIGPIPE in the main thread BEFORE the
@@ -319,6 +357,7 @@ int main(int argc, char** argv) {
     // delivered only through the signalfd created from this same mask just
     // before server.run(). (Previously the mask was set after start(), so
     // workers ran with these signals unblocked.)
+#if !defined(_WIN32)
     sigset_t mask;
     sigemptyset(&mask);
     sigaddset(&mask, SIGINT);
@@ -328,6 +367,7 @@ int main(int argc, char** argv) {
         std::cerr << paint.red("error: ") << "unable to block termination signals\n";
         return 1;
     }
+#endif
 
     // Fail-closed CSPRNG startup self-test (W1 contracts §2): before the
     // banner, PIN, QR or any server socket — no entropy, no start.
@@ -376,6 +416,9 @@ int main(int argc, char** argv) {
         std::chrono::duration_cast<std::chrono::duration<double, std::milli>>(
             std::chrono::steady_clock::now() - startup_started)
             .count();
+#if defined(_WIN32)
+    g_ctrl_server.store(&server, std::memory_order_release);
+#endif
 
     std::optional<LanInterface> primary = primary_lan_interface(interfaces);
     const std::string primary_ip = primary.has_value() ? primary->ip : "127.0.0.1";
@@ -441,6 +484,11 @@ int main(int argc, char** argv) {
 
     // The signal mask itself was installed near the top of main (before the
     // server was constructed); here we only create the signal fd from it.
+#if defined(_WIN32)
+    // Shutdown arrives through the console control handler -> stop() ->
+    // wake channel; there is no signal fd to hand the accept loop.
+    server.run(-1);
+#else
     int signal_fd = -1;
     int sig_pipe_write = -1;  // macOS only: write end of the signal pipe
 #if defined(__APPLE__)
@@ -475,6 +523,7 @@ int main(int argc, char** argv) {
     server.run(signal_fd);
     ::close(signal_fd);
     if (sig_pipe_write >= 0) ::close(sig_pipe_write);
+#endif
     if (discovery) discovery->stop();
 
     const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(
