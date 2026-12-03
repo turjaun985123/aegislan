@@ -7,7 +7,7 @@
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-38BDF8.svg)](#build-from-source)
 [![Android](https://img.shields.io/badge/Android-8.0%2B-A78BFA.svg)](#android-client)
 
-![AegisLAN web vault](docs/web-vault.png)
+![AegisLAN web vault — the file manager in the light theme](docs/web-vault.png)
 
 ## What it is
 
@@ -22,9 +22,13 @@ The server binds `0.0.0.0`, prints its LAN URLs, a pairing PIN and a terminal QR
 
 The Android app pairs over the same Wi-Fi, stores its session token in the Android Keystore, and exposes browse, search, upload, rename, delete, preview, downloads and a live activity log.
 
-| Web gallery | Activity console |
+| Vault — dark theme | Gallery |
 | --- | --- |
-| ![Gallery](docs/web-gallery.png) | ![Activity](docs/web-activity.png) |
+| ![Vault in the dark theme](docs/web-vault-dark.png) | ![Gallery view with image thumbnails](docs/web-gallery.png) |
+
+| Activity console | Mobile |
+| --- | --- |
+| ![Activity console with the live request log](docs/web-activity.png) | ![Vault on a phone, dark theme](docs/web-mobile.png) |
 
 ## Highlights
 
