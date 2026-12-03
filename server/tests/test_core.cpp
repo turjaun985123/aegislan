@@ -15,6 +15,7 @@
 
 #if defined(_WIN32)
 #include <process.h>  // _getpid
+#include <windows.h>  // CreateSymbolicLinkW (see make_symlink below)
 #else
 #include <unistd.h>
 #endif
@@ -50,6 +51,36 @@ void expect_error(const aegislan::Result<T>& result,
                   << result.error().message << ")\n";
         ++g_failures;
     }
+}
+
+// Creates a symlink. On Windows this calls CreateSymbolicLinkW directly:
+// the MinGW libstdc++ std::filesystem::create_symlink is an ENOSYS stub
+// ("Function not implemented"), which would silently skip the escape
+// cases this suite exists to prove. Returns false + message on failure.
+[[nodiscard]] bool make_symlink(const std::filesystem::path& target,
+                                const std::filesystem::path& link, bool is_dir,
+                                std::string& err) {
+#if defined(_WIN32)
+    const DWORD flags = (is_dir ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0) |
+                        0x2;  // SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
+    if (::CreateSymbolicLinkW(link.wstring().c_str(), target.wstring().c_str(), flags) != 0) {
+        return true;
+    }
+    err = "CreateSymbolicLinkW failed (error " + std::to_string(::GetLastError()) + ")";
+    return false;
+#else
+    std::error_code ec;
+    if (is_dir) {
+        std::filesystem::create_directory_symlink(target, link, ec);
+    } else {
+        std::filesystem::create_symlink(target, link, ec);
+    }
+    if (ec) {
+        err = ec.message();
+        return false;
+    }
+    return true;
+#endif
 }
 
 [[nodiscard]] int test_pid() {
@@ -215,9 +246,9 @@ void test_vfs() {
         std::filesystem::temp_directory_path() /
         ("aegislan-test-outside-" + std::to_string(test_pid()) + ".txt");
     write_file(outside, "outside the vault");
-    std::error_code link_ec;
-    std::filesystem::create_symlink(outside, root / "escape", link_ec);
-    if (!link_ec) {
+    std::string link_err;
+    const bool link_ok = make_symlink(outside, root / "escape", false, link_err);
+    if (link_ok) {
         auto escape = vfs.open_file_for_read("/escape");
         CHECK(!escape.has_value());
         // The link must not appear in listings either.
@@ -233,7 +264,7 @@ void test_vfs() {
         std::filesystem::remove(root / "escape", ec);
     } else {
         // Visible in CI logs: a skipped escape test must never be silent.
-        std::cout << "NOTE: symlink creation unavailable (" << link_ec.message()
+        std::cout << "NOTE: symlink creation unavailable (" << link_err
                   << "); escape cases skipped on this platform\n";
     }
 
@@ -245,9 +276,9 @@ void test_vfs() {
         ("aegislan-test-outdir-" + std::to_string(test_pid()));
     std::filesystem::create_directories(outside_dir, ec);
     write_file(outside_dir / "loot.txt", "loot");
-    std::error_code dlink_ec;
-    std::filesystem::create_directory_symlink(outside_dir, root / "dirlink", dlink_ec);
-    if (!dlink_ec) {
+    std::string dlink_err;
+    const bool dlink_ok = make_symlink(outside_dir, root / "dirlink", true, dlink_err);
+    if (dlink_ok) {
         CHECK(!vfs.open_file_for_read("/dirlink/loot.txt").has_value());
         CHECK(!vfs.list_directory("/dirlink").has_value());
         auto listing = vfs.list_directory("/");
@@ -261,7 +292,7 @@ void test_vfs() {
         }
         std::filesystem::remove(root / "dirlink", ec);
     } else {
-        std::cout << "NOTE: directory symlink creation unavailable (" << dlink_ec.message()
+        std::cout << "NOTE: directory symlink creation unavailable (" << dlink_err
                   << "); dirlink cases skipped\n";
     }
 
