@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Shelf display family (SHELF-V5.md §8): Fraunces, OFL 1.1 — see assets/licenses/OFL-fraunces.txt -->
+<font-family xmlns:android="http://schemas.android.com/apk/res/android">
+    <font
+        android:fontStyle="normal"
+        android:fontWeight="500"
+        android:font="@font/fraunces_500" />
+    <font
+        android:fontStyle="normal"
+        android:fontWeight="600"
+        android:font="@font/fraunces_600" />
+    <font
+        android:fontStyle="italic"
+        android:fontWeight="500"
+        android:font="@font/fraunces_500_italic" />
+</font-family>

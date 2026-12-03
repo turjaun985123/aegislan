@@ -39,7 +39,6 @@ import com.aegislan.app.ui.screens.ConnectScreen
 import com.aegislan.app.ui.screens.ScannerScreen
 import com.aegislan.app.ui.screens.VaultScreen
 import com.aegislan.app.ui.theme.AegisLanTheme
-import com.aegislan.app.ui.theme.Teal
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -129,7 +128,7 @@ private fun SplashScreen() {
             )
             Spacer(Modifier.height(30.dp))
             CircularProgressIndicator(
-                color = Teal,
+                color = MaterialTheme.colorScheme.primary,
                 strokeWidth = 2.5.dp,
                 modifier = Modifier.size(26.dp),
             )
@@ -145,7 +144,7 @@ private fun SplashScreen() {
                 Modifier
                     .fillMaxWidth(0.5f)
                     .height(1.dp)
-                    .background(Teal.copy(alpha = 0.25f)),
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
             )
         }
     }

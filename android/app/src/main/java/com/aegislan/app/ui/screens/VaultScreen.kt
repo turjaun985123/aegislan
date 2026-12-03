@@ -12,6 +12,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -31,9 +33,8 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -108,6 +109,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -116,7 +118,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -124,6 +125,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
@@ -142,20 +144,18 @@ import com.aegislan.app.ui.components.AuroraBackdrop
 import com.aegislan.app.ui.components.BrandMark
 import com.aegislan.app.ui.components.FileGlyph
 import com.aegislan.app.ui.components.GlassCard
+import com.aegislan.app.ui.components.CoverArt
 import com.aegislan.app.ui.components.KeyValueRow
-import com.aegislan.app.ui.components.ModePill
+import com.aegislan.app.ui.components.Ledge
+import com.aegislan.app.ui.components.ModeTag
 import com.aegislan.app.ui.components.StatTile
 import com.aegislan.app.ui.components.formatBytes
 import com.aegislan.app.ui.components.formatClock
 import com.aegislan.app.ui.components.formatRelative
 import com.aegislan.app.ui.components.modeLabel
-import com.aegislan.app.ui.components.modeTone
-import com.aegislan.app.ui.theme.Amber
-import com.aegislan.app.ui.theme.Cyan
-import com.aegislan.app.ui.theme.Mint
-import com.aegislan.app.ui.theme.Rose
-import com.aegislan.app.ui.theme.Teal
-import com.aegislan.app.ui.theme.Violet
+import com.aegislan.app.ui.theme.PlexMonoFamily
+import com.aegislan.app.ui.theme.ShelfText
+import com.aegislan.app.ui.theme.shelf
 import kotlinx.coroutines.delay
 
 private sealed interface VaultDialog {
@@ -170,6 +170,12 @@ fun VaultScreen(state: AppUiState, viewModel: AegisViewModel) {
     var query by rememberSaveable { mutableStateOf("") }
     var dialog by remember { mutableStateOf<VaultDialog?>(null) }
     var confirmLogout by remember { mutableStateOf(false) }
+    // Selection lives here (not in FilesTab) so the multi-select action bar
+    // can DOCK in the Scaffold's bottomBar slot, replacing the tab bar —
+    // Shelf rule: window chrome, never a pill floating over the files.
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var confirmDeleteSelected by remember { mutableStateOf(false) }
+    val selectedEntries = state.entries.filter { it.path in selected }
     val snackbar = remember { SnackbarHostState() }
     val uploadLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
@@ -204,8 +210,21 @@ fun VaultScreen(state: AppUiState, viewModel: AegisViewModel) {
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = { SnackbarHost(snackbar) },
             bottomBar = {
+                if (selected.isNotEmpty()) {
+                    SelectionBar(
+                        count = selected.size,
+                        canDownload = selectedEntries.any { !it.isDir },
+                        canDelete = state.canWrite,
+                        onClose = { selected = emptySet() },
+                        onDownload = {
+                            selectedEntries.filter { !it.isDir }.forEach(viewModel::download)
+                            selected = emptySet()
+                        },
+                        onDelete = { confirmDeleteSelected = true },
+                    )
+                } else {
                 NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     tonalElevation = 0.dp,
                 ) {
                     NavigationBarItem(
@@ -226,7 +245,10 @@ fun VaultScreen(state: AppUiState, viewModel: AegisViewModel) {
                             BadgedBox(
                                 badge = {
                                     if (activeDownloads > 0) {
-                                        Badge { Text(activeDownloads.toString()) }
+                                        Badge(
+                                            containerColor = MaterialTheme.colorScheme.primary,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                                        ) { Text(activeDownloads.toString()) }
                                     }
                                 },
                             ) {
@@ -251,15 +273,16 @@ fun VaultScreen(state: AppUiState, viewModel: AegisViewModel) {
                         colors = navColors(),
                     )
                 }
+                }
             },
             floatingActionButton = {
-                if (tab == 0 && state.canWrite) {
+                if (tab == 0 && state.canWrite && selected.isEmpty()) {
                     ExtendedFloatingActionButton(
                         onClick = { uploadLauncher.launch(arrayOf("*/*")) },
                         icon = { Icon(Icons.Rounded.Upload, contentDescription = null) },
                         text = { Text("Upload") },
-                        containerColor = Teal,
-                        contentColor = Color(0xFF03110F),
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
                         shape = RoundedCornerShape(18.dp),
                     )
                 }
@@ -282,6 +305,9 @@ fun VaultScreen(state: AppUiState, viewModel: AegisViewModel) {
                 when (tab) {
                     0 -> FilesTab(
                         state = state,
+                        viewModel = viewModel,
+                        selected = selected,
+                        onSelectedChange = { selected = it },
                         query = query,
                         onQueryChange = { query = it },
                         onSearch = viewModel::search,
@@ -301,7 +327,6 @@ fun VaultScreen(state: AppUiState, viewModel: AegisViewModel) {
                         onOpenDownloaded = viewModel::openDownloaded,
                         onShareDownloaded = viewModel::shareDownloaded,
                         onClearFinished = viewModel::clearFinishedUploads,
-                        onDeleteConfirmed = viewModel::deleteEntry,
                     )
                     1 -> DownloadsTab(
                         state = state,
@@ -370,7 +395,7 @@ fun VaultScreen(state: AppUiState, viewModel: AegisViewModel) {
                             dialog = null
                         },
                     ) {
-                        Text("Delete", color = Rose)
+                        Text("Delete", color = MaterialTheme.colorScheme.error)
                     }
                 },
                 dismissButton = {
@@ -379,6 +404,34 @@ fun VaultScreen(state: AppUiState, viewModel: AegisViewModel) {
                 shape = RoundedCornerShape(22.dp),
             )
         }
+    }
+
+    if (confirmDeleteSelected) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteSelected = false },
+            title = { Text("Delete ${selectedEntries.size} items?") },
+            text = {
+                Text(
+                    "The selected files and folders will be removed from the vault. This cannot be undone.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        selectedEntries.forEach(viewModel::deleteEntry)
+                        selected = emptySet()
+                        confirmDeleteSelected = false
+                    },
+                ) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteSelected = false }) { Text("Cancel") }
+            },
+            shape = RoundedCornerShape(22.dp),
+        )
     }
 
     if (confirmLogout) {
@@ -398,7 +451,7 @@ fun VaultScreen(state: AppUiState, viewModel: AegisViewModel) {
                         viewModel.logout()
                     },
                 ) {
-                    Text("Disconnect", color = Rose)
+                    Text("Disconnect", color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
@@ -410,6 +463,63 @@ fun VaultScreen(state: AppUiState, viewModel: AegisViewModel) {
 
     if (state.preview != null) {
         PreviewDialog(state = state, viewModel = viewModel)
+    }
+}
+
+/**
+ * Docked multi-select action bar (prototype .selbar): a full-width strip
+ * in the bar tokens that takes the bottom nav's place while selecting.
+ */
+@Composable
+private fun SelectionBar(
+    count: Int,
+    canDownload: Boolean,
+    canDelete: Boolean,
+    onClose: () -> Unit,
+    onDownload: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val shelf = MaterialTheme.shelf
+    Surface(color = shelf.bar, contentColor = shelf.barInk) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onClose) {
+                Icon(
+                    Icons.Rounded.Close,
+                    contentDescription = "Exit selection",
+                    tint = shelf.barInk,
+                )
+            }
+            Text(
+                "$count selected",
+                style = MaterialTheme.typography.titleMedium,
+                color = shelf.barInk,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = onDownload,
+                enabled = canDownload,
+                colors = ButtonDefaults.textButtonColors(contentColor = shelf.barInk),
+            ) {
+                Icon(Icons.Rounded.Download, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Download")
+            }
+            TextButton(
+                onClick = onDelete,
+                enabled = canDelete,
+                colors = ButtonDefaults.textButtonColors(contentColor = shelf.barInk),
+            ) {
+                Icon(Icons.Rounded.Delete, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Delete")
+            }
+        }
     }
 }
 
@@ -428,23 +538,15 @@ private fun ConnectionBanner(
     val showRetry = connection == ConnectionState.SERVER_UNAVAILABLE ||
         connection == ConnectionState.NETWORK_UNAVAILABLE ||
         connection == ConnectionState.RECONNECTING
-    val isError = connection == ConnectionState.SERVER_UNAVAILABLE ||
-        connection == ConnectionState.NETWORK_UNAVAILABLE
     Surface(
         // A11y (W9-C): connection changes are announced by TalkBack.
         modifier = Modifier
             .fillMaxWidth()
             .semantics { liveRegion = LiveRegionMode.Polite },
-        color = if (isError) {
-            MaterialTheme.colorScheme.errorContainer
-        } else {
-            MaterialTheme.colorScheme.tertiaryContainer
-        },
-        contentColor = if (isError) {
-            MaterialTheme.colorScheme.onErrorContainer
-        } else {
-            MaterialTheme.colorScheme.onTertiaryContainer
-        },
+        // Shelf rule: connection state is wording on a neutral surface —
+        // never a coloured banner.
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Row(
             Modifier
@@ -466,56 +568,86 @@ private fun ConnectionBanner(
     }
 }
 
+/**
+ * The Shelf server plate (prototype .serverplate): serif server name, mono
+ * address, and the connection state as plain wording underneath — "Ready ·
+ * Session secure · Just now" when healthy, "Out of reach · …" when not.
+ * No dots, no coloured status words, ever (user ruling 2026-12-03).
+ */
 @Composable
 private fun VaultHeader(
     state: AppUiState,
     onRefresh: () -> Unit,
     onSettings: () -> Unit,
 ) {
-    Row(
+    Column(
         Modifier
             .fillMaxWidth()
             .statusBarsPadding()
             .padding(horizontal = 16.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        BrandMark(32.dp)
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "AegisLAN",
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            BrandMark(32.dp)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                ShelfText(
+                    state.info?.hostname ?: "AegisLAN",
                     style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.width(8.dp))
-                ModePill(
-                    modeLabel(state.info?.mode ?: "balanced"),
-                    modeTone(state.info?.mode ?: "balanced"),
+                Text(
+                    state.serverUrl,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = PlexMonoFamily,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
+            IconButton(onClick = onRefresh) {
+                Icon(
+                    Icons.Rounded.Refresh,
+                    contentDescription = "Refresh",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            IconButton(onClick = onSettings) {
+                Icon(
+                    Icons.Rounded.Settings,
+                    contentDescription = "Settings",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        // The status line: first word carries the state, in soft ink —
+        // wording and weight do the work, colour does not.
+        val statusLine = when {
+            state.stale || state.connection != ConnectionState.CONNECTED ->
+                "Out of reach · Last seen just now · Showing the shelf as it last looked"
+            else -> "Ready · Session secure · Just now"
+        }
+        Text(
+            statusLine,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                state.info?.let { "${it.hostname} · ${it.rootName}" } ?: "Private LAN vault",
-                style = MaterialTheme.typography.bodySmall,
+                state.info?.let { "${it.rootName} · ${modeLabel(it.mode)}" } ?: "Private LAN vault",
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        IconButton(onClick = onRefresh) {
-            Icon(
-                Icons.Rounded.Refresh,
-                contentDescription = "Refresh",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        IconButton(onClick = onSettings) {
-            Icon(
-                Icons.Rounded.Settings,
-                contentDescription = "Settings",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        Spacer(Modifier.height(8.dp))
+        // The plate stands on the ledge.
+        Ledge()
     }
 }
 
@@ -523,6 +655,9 @@ private fun VaultHeader(
 @Composable
 private fun FilesTab(
     state: AppUiState,
+    viewModel: AegisViewModel,
+    selected: Set<String>,
+    onSelectedChange: (Set<String>) -> Unit,
     query: String,
     onQueryChange: (String) -> Unit,
     onSearch: (String) -> Unit,
@@ -539,17 +674,13 @@ private fun FilesTab(
     onOpenDownloaded: (DownloadItem) -> Unit,
     onShareDownloaded: (DownloadItem) -> Unit,
     onClearFinished: () -> Unit,
-    onDeleteConfirmed: (VaultEntry) -> Unit,
 ) {
     var menuFor by remember { mutableStateOf<String?>(null) }
     var sortKey by rememberSaveable { mutableStateOf("Name") }
     var sortAsc by rememberSaveable { mutableStateOf(true) }
     var sortMenuOpen by remember { mutableStateOf(false) }
     var gridMode by rememberSaveable { mutableStateOf(false) }
-    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var confirmMultiDelete by remember { mutableStateOf(false) }
     val selectionMode = selected.isNotEmpty()
-    val selectedEntries = state.entries.filter { it.path in selected }
 
     LaunchedEffect(query) {
         if (query.isBlank()) return@LaunchedEffect
@@ -559,9 +690,9 @@ private fun FilesTab(
     // Drop selections for entries that are no longer on screen.
     LaunchedEffect(state.path, state.entries) {
         val paths = state.entries.map { it.path }.toSet()
-        selected = selected.intersect(paths)
+        onSelectedChange(selected.intersect(paths))
     }
-    BackHandler(enabled = selectionMode) { selected = emptySet() }
+    BackHandler(enabled = selectionMode) { onSelectedChange(emptySet()) }
 
     val sortedEntries = remember(state.entries, sortKey, sortAsc) {
         val keyComparator: Comparator<VaultEntry> = when (sortKey) {
@@ -582,74 +713,12 @@ private fun FilesTab(
         if (entry.isDir) onNavigate(entry.path) else onPreview(entry)
     }
     fun toggleSelected(entry: VaultEntry) {
-        selected = if (entry.path in selected) selected - entry.path else selected + entry.path
-    }
-
-    if (confirmMultiDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmMultiDelete = false },
-            title = { Text("Delete ${selectedEntries.size} items?") },
-            text = {
-                Text(
-                    "The selected files and folders will be removed from the vault. This cannot be undone.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        selectedEntries.forEach(onDeleteConfirmed)
-                        selected = emptySet()
-                        confirmMultiDelete = false
-                    },
-                ) {
-                    Text("Delete", color = Rose)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmMultiDelete = false }) { Text("Cancel") }
-            },
-            shape = RoundedCornerShape(22.dp),
+        onSelectedChange(
+            if (entry.path in selected) selected - entry.path else selected + entry.path,
         )
     }
 
     Column(Modifier.fillMaxSize()) {
-        if (selectionMode) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = { selected = emptySet() }) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Exit selection")
-                }
-                Text(
-                    "${selected.size} selected",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(
-                    onClick = {
-                        selectedEntries.filter { !it.isDir }.forEach(onDownload)
-                        selected = emptySet()
-                    },
-                    enabled = selectedEntries.any { !it.isDir },
-                ) {
-                    Icon(Icons.Rounded.Download, contentDescription = "Download selected")
-                }
-                IconButton(
-                    onClick = { confirmMultiDelete = true },
-                    enabled = state.canWrite,
-                ) {
-                    Icon(
-                        Icons.Rounded.Delete,
-                        contentDescription = "Delete selected",
-                        tint = if (state.canWrite) Rose else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
 
         Row(
             Modifier
@@ -720,7 +789,7 @@ private fun FilesTab(
                             "Sort files by $sortKey, ${if (sortAsc) "ascending" else "descending"}"
                     },
                     shape = RoundedCornerShape(99.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
                 ) {
                     Row(
                         Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -783,21 +852,21 @@ private fun FilesTab(
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .background(Teal.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(12.dp))
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
                         Icons.Rounded.Search,
                         null,
-                        tint = Teal,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(14.dp),
                     )
                     Spacer(Modifier.width(7.dp))
                     Text(
                         "Results for \"${state.searchQuery}\" · ${state.entries.size}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Teal,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -839,8 +908,22 @@ private fun FilesTab(
                             EmptyState(searching = state.searching, canWrite = state.canWrite)
                         }
                     else -> gridItems(sortedEntries, key = { it.path }) { entry ->
+                        if (entry.isDir) {
+                            FolderCard(
+                                entry = entry,
+                                viewModel = viewModel,
+                                token = state.token,
+                                selected = entry.path in selected,
+                                selectionMode = selectionMode,
+                                onOpen = { openEntry(entry) },
+                                onToggleSelect = { toggleSelected(entry) },
+                                onLongPress = { toggleSelected(entry) },
+                            )
+                        } else {
                         FileCard(
                             entry = entry,
+                            viewModel = viewModel,
+                            token = state.token,
                             canWrite = state.canWrite,
                             menuOpen = menuFor == entry.path,
                             selected = entry.path in selected,
@@ -869,10 +952,13 @@ private fun FilesTab(
                                 onDelete(entry)
                             },
                         )
+                        }
                     }
                 }
             }
         } else {
+            // Entries render as ONE continuous list (Shelf .listbox):
+            // flat rows, hairline dividers between them, no per-row cards.
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 112.dp),
@@ -900,9 +986,12 @@ private fun FilesTab(
                     state.entries.isEmpty() -> item {
                         EmptyState(searching = state.searching, canWrite = state.canWrite)
                     }
-                    else -> items(sortedEntries, key = { it.path }) { entry ->
+                    else -> itemsIndexed(sortedEntries, key = { _, entry -> entry.path }) { index, entry ->
+                        Column {
                         FileRow(
                             entry = entry,
+                            viewModel = viewModel,
+                            token = state.token,
                             canWrite = state.canWrite,
                             menuOpen = menuFor == entry.path,
                             selected = entry.path in selected,
@@ -931,6 +1020,13 @@ private fun FilesTab(
                                 onDelete(entry)
                             },
                         )
+                        if (index < sortedEntries.lastIndex) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                                modifier = Modifier.padding(start = 68.dp, end = 4.dp),
+                            )
+                        }
+                        }
                     }
                 }
             }
@@ -963,7 +1059,7 @@ private fun Breadcrumbs(path: String, onNavigate: (String) -> Unit) {
             Icon(
                 Icons.Rounded.Home,
                 contentDescription = null,
-                tint = if (segments.isEmpty()) Teal else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (segments.isEmpty()) MaterialTheme.shelf.soft else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(14.dp),
             )
             Spacer(Modifier.width(5.dp))
@@ -971,7 +1067,7 @@ private fun Breadcrumbs(path: String, onNavigate: (String) -> Unit) {
                 "Vault",
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = if (segments.isEmpty()) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (segments.isEmpty()) Teal else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (segments.isEmpty()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         var accumulated = ""
@@ -1024,19 +1120,16 @@ private fun SummaryCard(state: AppUiState) {
             StatTile(
                 label = "FILES",
                 value = info?.files?.toString() ?: "—",
-                tint = Teal,
                 modifier = Modifier.weight(1f),
             )
             StatTile(
                 label = "FOLDERS",
                 value = info?.dirs?.toString() ?: "—",
-                tint = Cyan,
                 modifier = Modifier.weight(1f),
             )
             StatTile(
                 label = "VAULT SIZE",
                 value = info?.bytes?.let(::formatBytes) ?: "—",
-                tint = Violet,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -1047,7 +1140,7 @@ private fun SummaryCard(state: AppUiState) {
             Icon(
                 Icons.Rounded.Wifi,
                 contentDescription = null,
-                tint = Mint,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(13.dp),
             )
             Spacer(Modifier.width(6.dp))
@@ -1062,7 +1155,7 @@ private fun SummaryCard(state: AppUiState) {
             Text(
                 if (state.canWrite) "Write access" else "Read only",
                 style = MaterialTheme.typography.labelSmall,
-                color = if (state.canWrite) Mint else Amber,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
@@ -1098,7 +1191,7 @@ private fun UploadsCard(uploads: List<UploadProgress>, onClearFinished: () -> Un
                     },
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
+                    ShelfText(
                         upload.name,
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 1,
@@ -1108,16 +1201,12 @@ private fun UploadsCard(uploads: List<UploadProgress>, onClearFinished: () -> Un
                     Spacer(Modifier.width(10.dp))
                     Text(
                         when {
-                            upload.error != null -> "Failed"
+                            upload.error != null -> "Didn't finish"
                             upload.done -> "Done"
                             else -> "${(upload.progress * 100).toInt()}%"
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = when {
-                            upload.error != null -> Rose
-                            upload.done -> Mint
-                            else -> Teal
-                        },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 Spacer(Modifier.height(6.dp))
@@ -1127,11 +1216,7 @@ private fun UploadsCard(uploads: List<UploadProgress>, onClearFinished: () -> Un
                         .fillMaxWidth()
                         .height(4.dp)
                         .clip(RoundedCornerShape(99.dp)),
-                    color = when {
-                        upload.error != null -> Rose
-                        upload.done -> Mint
-                        else -> Teal
-                    },
+                    color = MaterialTheme.colorScheme.primary,
                     trackColor = MaterialTheme.colorScheme.surfaceVariant,
                 )
                 upload.error?.let { message ->
@@ -1139,7 +1224,7 @@ private fun UploadsCard(uploads: List<UploadProgress>, onClearFinished: () -> Un
                     Text(
                         message,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Rose,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1157,21 +1242,17 @@ private fun DownloadRow(
     onOpenDownloaded: (DownloadItem) -> Unit,
     onShareDownloaded: (DownloadItem) -> Unit,
 ) {
+    // Shelf state wording: the words carry the state, the colour never does.
     val statusText = when (item.status) {
-        DownloadStatus.QUEUED -> "Queued"
+        DownloadStatus.QUEUED -> "Waiting"
         DownloadStatus.RUNNING -> item.progress?.let {
-            "Downloading ${(it * 100).toInt()}%"
+            "Downloading · ${(it * 100).toInt()}%"
         } ?: "Downloading…"
-        DownloadStatus.DONE -> "Saved"
-        DownloadStatus.FAILED -> item.error?.let { "Failed: $it" } ?: "Failed"
-        DownloadStatus.CANCELLED -> "Cancelled"
+        DownloadStatus.DONE -> "Done · ${formatBytes(item.size)}"
+        DownloadStatus.FAILED -> item.error?.let { "Didn't finish · $it" } ?: "Didn't finish"
+        DownloadStatus.CANCELLED -> "Stopped"
     }
-    val statusColor = when (item.status) {
-        DownloadStatus.FAILED -> Rose
-        DownloadStatus.DONE -> Mint
-        DownloadStatus.RUNNING -> Teal
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
+    val statusColor = MaterialTheme.colorScheme.onSurfaceVariant
     // A11y (W9-C): spoken summary for the name/status/progress part of the
     // row. Only that part is merged — merging the whole row would swallow
     // the Cancel/Retry/Open/Share buttons below into a single node.
@@ -1191,7 +1272,7 @@ private fun DownloadRow(
             },
         ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
+            ShelfText(
                 item.name,
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 1,
@@ -1225,7 +1306,7 @@ private fun DownloadRow(
                         .fillMaxWidth()
                         .height(4.dp)
                         .clip(RoundedCornerShape(99.dp)),
-                    color = Teal,
+                    color = MaterialTheme.colorScheme.primary,
                     trackColor = MaterialTheme.colorScheme.surfaceVariant,
                 )
             } else {
@@ -1234,7 +1315,7 @@ private fun DownloadRow(
                         .fillMaxWidth()
                         .height(4.dp)
                         .clip(RoundedCornerShape(99.dp)),
-                    color = Teal,
+                    color = MaterialTheme.colorScheme.primary,
                     trackColor = MaterialTheme.colorScheme.surfaceVariant,
                 )
             }
@@ -1370,10 +1451,9 @@ private fun DownloadsTab(
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(state.downloads, key = { it.id }) { item ->
-                    GlassCard(padding = 14.dp) {
+                itemsIndexed(state.downloads, key = { _, item -> item.id }) { index, item ->
+                    Column(Modifier.padding(vertical = 10.dp)) {
                         DownloadRow(
                             item = item,
                             onCancelDownload = onCancelDownload,
@@ -1381,6 +1461,9 @@ private fun DownloadsTab(
                             onOpenDownloaded = onOpenDownloaded,
                             onShareDownloaded = onShareDownloaded,
                         )
+                    }
+                    if (index < state.downloads.lastIndex) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
                 }
             }
@@ -1436,13 +1519,41 @@ private fun EntryActionsMenu(
             enabled = canWrite,
         )
         DropdownMenuItem(
-            text = { Text("Delete", color = Rose) },
-            leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = Rose) },
+            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+            leadingIcon = {
+                Icon(Icons.Rounded.Delete, null, tint = MaterialTheme.colorScheme.error)
+            },
             onClick = onDelete,
             enabled = canWrite,
         )
     }
 }
+
+/**
+ * Builds the Coil request for a vault file thumbnail/preview, reusing the
+ * exact pattern of the preview dialog: fileUrl + Bearer header when a token
+ * exists. Null when the ViewModel has no live API client.
+ */
+@Composable
+private fun rememberThumbRequest(
+    viewModel: AegisViewModel,
+    token: String?,
+    path: String?,
+): ImageRequest? {
+    val url = path?.let { viewModel.fileUrl(it) }
+    val context = LocalContext.current
+    val request = remember(url, token) {
+        val builder = ImageRequest.Builder(context).data(url.orEmpty()).crossfade(true)
+        token?.takeIf { it.isNotBlank() }?.let {
+            builder.addHeader("Authorization", "Bearer $it")
+        }
+        builder.build()
+    }
+    return if (url == null) null else request
+}
+
+private fun VaultEntry.extLabel(): String? =
+    name.substringAfterLast('.', "").takeIf { it.isNotBlank() && it.length <= 4 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -1452,6 +1563,8 @@ private fun FileRow(
     menuOpen: Boolean,
     selected: Boolean,
     selectionMode: Boolean,
+    viewModel: AegisViewModel,
+    token: String?,
     onMenuClick: () -> Unit,
     onDismissMenu: () -> Unit,
     onOpen: () -> Unit,
@@ -1462,83 +1575,163 @@ private fun FileRow(
     onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = if (selected) {
-            MaterialTheme.colorScheme.surfaceVariant
-        } else {
-            MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
-        },
-        border = BorderStroke(
-            1.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f),
-        ),
+    // One row of the continuous Shelf list: flat on the page, clay wash only
+    // while selected, hairline divider supplied by the list itself.
+    val imageRequest = rememberThumbRequest(
+        viewModel,
+        token,
+        if (entry.kind == "image" && !entry.isDir) entry.path else null,
+    )
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                if (selected) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    Color.Transparent
+                },
+            )
+            .combinedClickable(
+                onClick = { if (selectionMode) onToggleSelect() else onOpen() },
+                onLongClick = onLongPress,
+            )
+            .padding(start = 6.dp, end = 2.dp, top = 9.dp, bottom = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .combinedClickable(
-                    onClick = { if (selectionMode) onToggleSelect() else onOpen() },
-                    onLongClick = onLongPress,
-                )
-                .padding(start = 11.dp, end = 2.dp, top = 9.dp, bottom = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (selectionMode) {
-                Checkbox(checked = selected, onCheckedChange = { onToggleSelect() })
-                Spacer(Modifier.width(4.dp))
+        if (selectionMode) {
+            Checkbox(checked = selected, onCheckedChange = { onToggleSelect() })
+            Spacer(Modifier.width(4.dp))
+        }
+        if (entry.isDir) {
+            FolderThumb()
+        } else if (entry.kind == "image") {
+            val request = imageRequest
+            Box(
+                Modifier
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .border(1.dp, MaterialTheme.shelf.thumbLine, RoundedCornerShape(9.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (request != null) {
+                    AsyncImage(
+                        model = request,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    CoverArt("image", modifier = Modifier.fillMaxSize())
+                }
             }
-            FileGlyph(entry.kind, 40.dp)
-            Spacer(Modifier.width(11.dp))
-            Column(Modifier.weight(1f)) {
+        } else {
+            FileGlyph(entry.kind, 52.dp, entry.extLabel())
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            ShelfText(
+                entry.name,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                if (entry.isDir) {
+                    "Folder"
+                } else {
+                    entry.kind.replaceFirstChar { it.uppercase() }
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        // Right-aligned tabular size/date stack (Shelf .sz).
+        Column(horizontalAlignment = Alignment.End) {
+            if (!entry.isDir) {
                 Text(
-                    entry.name,
-                    style = MaterialTheme.typography.titleMedium,
+                    formatBytes(entry.size),
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = MaterialTheme.shelf.soft,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(2.dp))
-                Text(
-                    if (entry.isDir) {
-                        "Folder · ${formatRelative(entry.modifiedMs)}"
-                    } else {
-                        "${formatBytes(entry.size)} · ${formatRelative(entry.modifiedMs)}"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
-            if (entry.isDir) {
+            Text(
+                formatRelative(entry.modifiedMs),
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontFeatureSettings = "tnum",
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+        if (entry.isDir) {
+            Icon(
+                Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Box {
+            IconButton(onClick = onMenuClick) {
                 Icon(
-                    Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                    modifier = Modifier.size(18.dp),
+                    Icons.Rounded.MoreVert,
+                    contentDescription = "Actions for ${entry.name}",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Box {
-                IconButton(onClick = onMenuClick) {
-                    Icon(
-                        Icons.Rounded.MoreVert,
-                        contentDescription = "Actions for ${entry.name}",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                EntryActionsMenu(
-                    entry = entry,
-                    canWrite = canWrite,
-                    expanded = menuOpen,
-                    onDismissMenu = onDismissMenu,
-                    onOpen = onOpen,
-                    onOpenExternally = onOpenExternally,
-                    onDownload = onDownload,
-                    onRename = onRename,
-                    onDelete = onDelete,
-                )
-            }
+            EntryActionsMenu(
+                entry = entry,
+                canWrite = canWrite,
+                expanded = menuOpen,
+                onDismissMenu = onDismissMenu,
+                onOpen = onOpen,
+                onOpenExternally = onOpenExternally,
+                onDownload = onDownload,
+                onRename = onRename,
+                onDelete = onDelete,
+            )
+        }
+    }
+}
+
+/** List-mode folder cover: a small cover standing on a mini ledge. */
+@Composable
+private fun FolderThumb() {
+    val shelf = MaterialTheme.shelf
+    Box(
+        Modifier
+            .size(52.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .border(1.dp, shelf.thumbLine, RoundedCornerShape(9.dp)),
+    ) {
+        CoverArt("folder", modifier = Modifier.fillMaxSize())
+        Column(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth(),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .background(shelf.plankTop),
+            )
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .background(shelf.plank),
+            )
         }
     }
 }
@@ -1551,6 +1744,8 @@ private fun FileCard(
     menuOpen: Boolean,
     selected: Boolean,
     selectionMode: Boolean,
+    viewModel: AegisViewModel,
+    token: String?,
     onMenuClick: () -> Unit,
     onDismissMenu: () -> Unit,
     onOpen: () -> Unit,
@@ -1561,78 +1756,251 @@ private fun FileCard(
     onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = if (selected) {
-            MaterialTheme.colorScheme.surfaceVariant
-        } else {
-            MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
-        },
-        border = BorderStroke(
-            1.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f),
-        ),
+    // Grid tile (Shelf .tile): a cover frame, then name + meta underneath.
+    val imageRequest = rememberThumbRequest(
+        viewModel,
+        token,
+        if (entry.kind == "image") entry.path else null,
+    )
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                if (selected) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    Color.Transparent
+                },
+            )
+            .combinedClickable(
+                onClick = { if (selectionMode) onToggleSelect() else onOpen() },
+                onLongClick = onLongPress,
+            )
+            .padding(6.dp),
     ) {
-        Column(
+        Box(
             Modifier
                 .fillMaxWidth()
-                .combinedClickable(
-                    onClick = { if (selectionMode) onToggleSelect() else onOpen() },
-                    onLongClick = onLongPress,
-                )
-                .padding(12.dp),
+                .height(104.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .border(1.dp, MaterialTheme.shelf.thumbLine, RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
         ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
-            ) {
-                FileGlyph(entry.kind, 48.dp)
-                Spacer(Modifier.weight(1f))
-                if (selectionMode) {
-                    Checkbox(checked = selected, onCheckedChange = { onToggleSelect() })
+            if (entry.kind == "image") {
+                val request = imageRequest
+                if (request != null) {
+                    AsyncImage(
+                        model = request,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 } else {
-                    Box {
-                        IconButton(onClick = onMenuClick) {
-                            Icon(
-                                Icons.Rounded.MoreVert,
-                                contentDescription = "Actions for ${entry.name}",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        EntryActionsMenu(
-                            entry = entry,
-                            canWrite = canWrite,
-                            expanded = menuOpen,
-                            onDismissMenu = onDismissMenu,
-                            onOpen = onOpen,
-                            onOpenExternally = onOpenExternally,
-                            onDownload = onDownload,
-                            onRename = onRename,
-                            onDelete = onDelete,
+                    CoverArt("image", modifier = Modifier.fillMaxSize())
+                }
+            } else {
+                CoverArt(entry.kind, entry.extLabel(), Modifier.fillMaxSize())
+            }
+            if (selectionMode) {
+                Checkbox(
+                    checked = selected,
+                    onCheckedChange = { onToggleSelect() },
+                    modifier = Modifier.align(Alignment.TopStart),
+                )
+            } else {
+                Box(Modifier.align(Alignment.TopEnd)) {
+                    IconButton(onClick = onMenuClick) {
+                        Icon(
+                            Icons.Rounded.MoreVert,
+                            contentDescription = "Actions for ${entry.name}",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    EntryActionsMenu(
+                        entry = entry,
+                        canWrite = canWrite,
+                        expanded = menuOpen,
+                        onDismissMenu = onDismissMenu,
+                        onOpen = onOpen,
+                        onOpenExternally = onOpenExternally,
+                        onDownload = onDownload,
+                        onRename = onRename,
+                        onDelete = onDelete,
+                    )
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                entry.name,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                if (entry.isDir) {
-                    "Folder · ${formatRelative(entry.modifiedMs)}"
+        }
+        Spacer(Modifier.height(8.dp))
+        ShelfText(
+            entry.name,
+            style = MaterialTheme.typography.titleMedium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            "${formatBytes(entry.size)} · ${formatRelative(entry.modifiedMs)}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Grid folder (Shelf .shelfitem): a fan of up to three real image
+ * thumbnails from inside the folder, standing on the ledge, serif name
+ * below. Folders with no images inside get the per-kind cover treatment
+ * fanned instead — folder glyph at the sides, the folder's initial in
+ * Fraunces at the centre.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FolderCard(
+    entry: VaultEntry,
+    viewModel: AegisViewModel,
+    token: String?,
+    selected: Boolean,
+    selectionMode: Boolean,
+    onOpen: () -> Unit,
+    onToggleSelect: () -> Unit,
+    onLongPress: () -> Unit,
+) {
+    var thumbs by remember(entry.path) { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(entry.path) {
+        thumbs = viewModel.folderThumbs(entry.path)
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                if (selected) {
+                    MaterialTheme.colorScheme.primaryContainer
                 } else {
-                    "${formatBytes(entry.size)} · ${formatRelative(entry.modifiedMs)}"
+                    Color.Transparent
                 },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
+            .combinedClickable(
+                onClick = { if (selectionMode) onToggleSelect() else onOpen() },
+                onLongClick = onLongPress,
+            )
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+    ) {
+        Box(Modifier.fillMaxWidth()) {
+            FanCover(entry = entry, thumbs = thumbs, viewModel = viewModel, token = token)
+            if (selectionMode) {
+                Checkbox(
+                    checked = selected,
+                    onCheckedChange = { onToggleSelect() },
+                    modifier = Modifier.align(Alignment.TopStart),
+                )
+            }
+        }
+        // The fan stands on the ledge; the ledge runs 2dp wider than the fan.
+        Ledge(Modifier.padding(horizontal = 4.dp))
+        Spacer(Modifier.height(10.dp))
+        ShelfText(
+            entry.name,
+            style = MaterialTheme.typography.titleLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            "Folder · ${formatRelative(entry.modifiedMs)}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun FanCover(
+    entry: VaultEntry,
+    thumbs: List<String>,
+    viewModel: AegisViewModel,
+    token: String?,
+) {
+    val request0 = rememberThumbRequest(viewModel, token, thumbs.getOrNull(0))
+    val request1 = rememberThumbRequest(viewModel, token, thumbs.getOrNull(1))
+    val request2 = rememberThumbRequest(viewModel, token, thumbs.getOrNull(2))
+    BoxWithConstraints(
+        Modifier
+            .fillMaxWidth()
+            .height(106.dp)
+            .padding(horizontal = 12.dp),
+    ) {
+        val w = maxWidth
+        FanPanel(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .offset(x = w * 0.03f)
+                .width(w * 0.42f)
+                .height(88.dp),
+            rotation = -3f,
+            z = 1f,
+            request = request0,
+            fallbackKind = "folder",
+            fallbackLabel = null,
+        )
+        FanPanel(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .offset(x = w * 0.29f)
+                .width(w * 0.44f)
+                .height(98.dp),
+            rotation = 0f,
+            z = 2f,
+            request = request1,
+            fallbackKind = "apk",
+            fallbackLabel = entry.name,
+        )
+        FanPanel(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .offset(x = w * 0.56f)
+                .width(w * 0.42f)
+                .height(88.dp),
+            rotation = 3f,
+            z = 1f,
+            request = request2,
+            fallbackKind = "folder",
+            fallbackLabel = null,
+        )
+    }
+}
+
+@Composable
+private fun FanPanel(
+    modifier: Modifier,
+    rotation: Float,
+    z: Float,
+    request: ImageRequest?,
+    fallbackKind: String,
+    fallbackLabel: String?,
+) {
+    Box(
+        modifier
+            .zIndex(z)
+            .graphicsLayer { rotationZ = rotation }
+            .clip(RoundedCornerShape(8.dp))
+            .border(1.dp, MaterialTheme.shelf.thumbLine, RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        if (request != null) {
+            AsyncImage(
+                model = request,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            CoverArt(fallbackKind, fallbackLabel, Modifier.fillMaxSize())
         }
     }
 }
@@ -1646,7 +2014,7 @@ private fun LoadingBlock() {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         CircularProgressIndicator(
-            color = Teal,
+            color = MaterialTheme.colorScheme.primary,
             strokeWidth = 2.5.dp,
             modifier = Modifier.size(26.dp),
         )
@@ -1671,7 +2039,7 @@ private fun EmptyState(searching: Boolean, canWrite: Boolean) {
             Modifier
                 .size(64.dp)
                 .background(
-                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    MaterialTheme.colorScheme.surfaceVariant,
                     RoundedCornerShape(20.dp),
                 ),
             contentAlignment = Alignment.Center,
@@ -1679,7 +2047,7 @@ private fun EmptyState(searching: Boolean, canWrite: Boolean) {
             Icon(
                 if (searching) Icons.Rounded.Search else Icons.Rounded.Folder,
                 contentDescription = null,
-                tint = if (searching) Teal else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(28.dp),
             )
         }
@@ -1764,9 +2132,13 @@ private fun ActivityTab(state: AppUiState, onRefresh: () -> Unit) {
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(state.logs, key = { it.id }) { entry -> LogRow(entry) }
+                itemsIndexed(state.logs, key = { _, entry -> entry.id }) { index, entry ->
+                    LogRow(entry)
+                    if (index < state.logs.lastIndex) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                }
             }
         }
     }
@@ -1774,45 +2146,25 @@ private fun ActivityTab(state: AppUiState, onRefresh: () -> Unit) {
 
 @Composable
 private fun LogRow(entry: LogEntry) {
-    val tone = when (entry.level) {
-        "warn" -> Amber
-        "error" -> Rose
-        "security" -> Violet
-        else -> Teal
-    }
+    // Shelf activity row: flat, no card, no level dot — the level is a word
+    // in neutral ink, the method is Plex Mono, the clock is tabular.
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.50f))
-            .border(
-                1.dp,
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                RoundedCornerShape(14.dp),
-            )
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 4.dp, vertical = 10.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        Box(
-            Modifier
-                .padding(top = 5.dp)
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(tone),
-        )
-        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     entry.method.ifBlank { "EVENT" },
-                    // A11y (W9-C): was hard-coded 10.5sp; use the 11sp token.
                     style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = PlexMonoFamily,
                     fontWeight = FontWeight.Bold,
-                    color = tone,
+                    color = MaterialTheme.shelf.soft,
                 )
                 Spacer(Modifier.width(7.dp))
-                Text(
+                ShelfText(
                     entry.path.ifBlank { entry.category },
                     style = MaterialTheme.typography.bodySmall,
                     maxLines = 1,
@@ -1823,6 +2175,7 @@ private fun LogRow(entry: LogEntry) {
             Spacer(Modifier.height(2.dp))
             Text(
                 listOf(
+                    entry.level.replaceFirstChar { it.uppercase() },
                     entry.category,
                     entry.ip,
                     if (entry.status > 0) "${entry.status}" else "",
@@ -1847,11 +2200,8 @@ private fun LogRow(entry: LogEntry) {
         Spacer(Modifier.width(8.dp))
         Text(
             formatClock(entry.timestamp),
-            // A11y (W9-C): was hard-coded 10sp; use the 11sp token. The
-            // detail line below it (category · IP · status · latency) was
-            // already bodySmall, so no change was needed there.
-            style = MaterialTheme.typography.labelSmall,
-            fontFamily = FontFamily.Monospace,
+            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+            fontFamily = PlexMonoFamily,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
@@ -1885,10 +2235,7 @@ private fun SettingsTab(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Server", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.weight(1f))
-                ModePill(
-                    modeLabel(info?.mode ?: "balanced"),
-                    modeTone(info?.mode ?: "balanced"),
-                )
+                ModeTag(modeLabel(info?.mode ?: "balanced"))
             }
             Spacer(Modifier.height(14.dp))
             KeyValueRow("Address", state.serverUrl)
@@ -1920,8 +2267,8 @@ private fun SettingsTab(
                     Text(
                         info?.urls.orEmpty().joinToString("\n"),
                         style = MaterialTheme.typography.bodySmall,
-                        color = Cyan,
-                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontFamily = PlexMonoFamily,
                     )
                 }
             }
@@ -1958,20 +2305,24 @@ private fun SettingsTab(
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp),
                         color = if (isSelected) {
-                            Teal.copy(alpha = 0.15f)
+                            MaterialTheme.colorScheme.primaryContainer
                         } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                            MaterialTheme.colorScheme.surfaceVariant
                         },
                         border = BorderStroke(
                             1.dp,
-                            if (isSelected) Teal else MaterialTheme.colorScheme.outlineVariant,
+                            if (isSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            },
                         ),
                     ) {
                         Text(
                             mode.name.lowercase().replaceFirstChar { it.uppercase() },
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (isSelected) Teal else MaterialTheme.colorScheme.onSurface,
+                            color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 10.dp),
@@ -1997,7 +2348,7 @@ private fun SettingsTab(
         Spacer(Modifier.height(14.dp))
         GlassCard(padding = 16.dp) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Shield, null, tint = Teal, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.Shield, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("Security model", style = MaterialTheme.typography.titleMedium)
             }
@@ -2016,8 +2367,10 @@ private fun SettingsTab(
                 .fillMaxWidth()
                 .height(50.dp),
             shape = RoundedCornerShape(15.dp),
-            border = BorderStroke(1.dp, Rose.copy(alpha = 0.45f)),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = Rose),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+            colors = ButtonDefaults.outlinedButtonColors(
+                contentColor = MaterialTheme.colorScheme.error,
+            ),
         ) {
             Icon(Icons.Rounded.Logout, null, modifier = Modifier.size(17.dp))
             Spacer(Modifier.width(8.dp))
@@ -2037,12 +2390,10 @@ private fun SettingsTab(
 @Composable
 private fun SecurityNote(text: String) {
     Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.Top) {
-        Box(
-            Modifier
-                .padding(top = 5.dp)
-                .size(5.dp)
-                .clip(CircleShape)
-                .background(Teal),
+        Text(
+            "–",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.width(9.dp))
         Text(
@@ -2075,7 +2426,7 @@ private fun PreviewDialog(state: AppUiState, viewModel: AegisViewModel) {
                     FileGlyph(entry.kind, 38.dp)
                     Spacer(Modifier.width(11.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(
+                        ShelfText(
                             entry.name,
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
@@ -2118,10 +2469,6 @@ private fun PreviewDialog(state: AppUiState, viewModel: AegisViewModel) {
                             .weight(1f)
                             .height(46.dp),
                         shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Teal,
-                            contentColor = Color(0xFF03110F),
-                        ),
                     ) {
                         Text("Done")
                     }
@@ -2163,7 +2510,7 @@ private fun TextPreview(preview: PreviewState) {
                 .height(140.dp),
             contentAlignment = Alignment.Center,
         ) {
-            CircularProgressIndicator(color = Teal, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
+            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
         }
         return
     }
@@ -2182,7 +2529,7 @@ private fun TextPreview(preview: PreviewState) {
         ) {
             Text(
                 preview.text ?: "No preview available.",
-                fontFamily = FontFamily.Monospace,
+                fontFamily = PlexMonoFamily,
                 fontSize = 12.sp,
                 lineHeight = 18.sp,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -2268,18 +2615,18 @@ private fun NameDialog(
 
 @Composable
 private fun navColors() = NavigationBarItemDefaults.colors(
-    selectedIconColor = Teal,
-    selectedTextColor = Teal,
-    indicatorColor = Teal.copy(alpha = 0.12f),
+    selectedIconColor = MaterialTheme.colorScheme.primary,
+    selectedTextColor = MaterialTheme.colorScheme.onSurface,
+    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
     unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
 )
 
 @Composable
 private fun searchColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = Teal,
+    focusedBorderColor = MaterialTheme.colorScheme.primary,
     unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-    focusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
-    unfocusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.35f),
-    cursorColor = Teal,
+    focusedContainerColor = MaterialTheme.colorScheme.surface,
+    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+    cursorColor = MaterialTheme.colorScheme.primary,
 )

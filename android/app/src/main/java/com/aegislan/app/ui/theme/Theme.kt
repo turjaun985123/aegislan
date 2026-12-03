@@ -9,99 +9,144 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 
 // ---------------------------------------------------------------------------
-// Aegis Workstation v1 tokens (W1-CONTRACTS-FROZEN §5) — the ONLY hex values
-// in the theme layer. Everything else must read MaterialTheme.colorScheme.
+// Shelf tokens (design-round3 shelf-v5 prototype CSS, exact hexes) — the
+// ONLY hex values in the theme layer. Warm paper light, warm charcoal-brown
+// dark; kiln clay is the accent and is for ACTIONS only. No gradients, no
+// glass. Status is typography, never colour (user ruling, 2026-12-03).
 // ---------------------------------------------------------------------------
 
-// Single accent.
-private val AccentLight = Color(0xFF1B66C9)
-private val AccentDark = Color(0xFF7FB3EC)
-private val AccentOnDark = Color(0xFF0B1522)
+// Light — warm paper.
+private val BgLight = Color(0xFFF6F0E4) // --bg
+private val RailLight = Color(0xFFEFE4C9) // --rail
+private val SurfaceLight = Color(0xFFFFFDF7) // --surf
+private val Surface2Light = Color(0xFFF1E7CF) // --surf2
+private val PageLight = Color(0xFFFBF7EC) // --page (document-page covers)
+private val InkLight = Color(0xFF2C1E11) // --ink
+private val SoftLight = Color(0xFF5C4630) // --soft
+private val MutedLight = Color(0xFF7A6248) // --mut
+private val LineLight = Color(0xFFD9C69C) // --line
+private val LineSoftLight = Color(0xFFEAE0C6) // --lineSoft (hairlines)
+private val AccentLight = Color(0xFFA84A12) // --acc (kiln clay)
+private val AccentOnLight = Color(0xFFFFFFFF) // --accInk
+private val AccentSoftLight = Color(0xFFF5DCBE) // --accSoft
+private val ThumbLineLight = Color(0xFFC9B586) // --thumbLine
 
-// Surfaces / text / borders.
-private val BgLight = Color(0xFFF7F8FA)
-private val BgDark = Color(0xFF10151C)
-private val SurfaceLight = Color(0xFFFFFFFF)
-private val SurfaceDark = Color(0xFF171E27)
-private val Surface2Light = Color(0xFFEEF1F5)
-private val Surface2Dark = Color(0xFF1F2833)
-private val BorderLight = Color(0xFFD6DBE3)
-private val BorderDark = Color(0xFF2E3947)
-private val OutlineLight = Color(0xFFAEB8C6)
-private val OutlineDark = Color(0xFF475668)
-private val TextLight = Color(0xFF17202B)
-private val TextDark = Color(0xFFEDF1F6)
-private val TextVariantLight = Color(0xFF3D4A5C)
-private val TextVariantDark = Color(0xFFC3CEDA)
+// Dark — warm charcoal-brown.
+private val BgDark = Color(0xFF1D140D)
+private val RailDark = Color(0xFF150E08)
+private val SurfaceDark = Color(0xFF2A1D12)
+private val Surface2Dark = Color(0xFF3A2917)
+private val PageDark = Color(0xFFFBF7EC) // --page stays paper in dark too
+private val InkDark = Color(0xFFF7EBD8)
+private val SoftDark = Color(0xFFDCC7A8)
+private val MutedDark = Color(0xFFBFA27C)
+private val LineDark = Color(0xFF543D24)
+private val LineSoftDark = Color(0xFF382818)
+private val AccentDark = Color(0xFFF0924C)
+private val AccentOnDark = Color(0xFF2A1503)
+private val AccentSoftDark = Color(0xFF4E3016)
+private val ThumbLineDark = Color(0xFF5A422A)
 
-// Semantic danger (status only).
-private val DangerLight = Color(0xFFB42318)
-private val DangerDark = Color(0xFFF0857A)
+// Muted brick for the error role only (real errors / destructive actions —
+// never connection or transfer status, which is always neutral wording).
+private val DangerLight = Color(0xFFA33327)
+private val DangerDark = Color(0xFFE59A8A)
+private val DangerContainerLight = Color(0xFFF3DCCF)
+private val DangerOnContainerLight = Color(0xFF6E241B)
+private val DangerContainerDark = Color(0xFF4A241C)
+private val DangerOnContainerDark = Color(0xFFF3D2C6)
 
-// Accent containers (opaque tints of the single accent).
-private val AccentContainerLight = Color(0xFFDCE9F8)
-private val AccentOnContainerLight = Color(0xFF0B3D78)
-private val AccentContainerDark = Color(0xFF173A5E)
-private val AccentOnContainerDark = Color(0xFFCFE4FA)
+/**
+ * Shelf-only tokens that have no Material3 role: the wooden ledge, the
+ * docked bar, document-page covers. Read via [MaterialTheme.shelf].
+ */
+data class ShelfPalette(
+    val plank: Color,
+    val plankTop: Color,
+    val plankEdge: Color,
+    val bar: Color,
+    val barInk: Color,
+    val barHover: Color,
+    val soft: Color,
+    val page: Color,
+    val thumbLine: Color,
+    val rail: Color,
+)
 
-// Danger containers (opaque).
-private val DangerContainerLight = Color(0xFFFDECEA)
-private val DangerOnContainerLight = Color(0xFF7A1A12)
-private val DangerContainerDark = Color(0xFF4A1D18)
-private val DangerOnContainerDark = Color(0xFFFFD9D3)
+private val ShelfLight = ShelfPalette(
+    plank = Color(0xFF8A5A2B), // --plank
+    plankTop = Color(0xFFB07C3E), // --plankTop
+    plankEdge = Color(0xFF6E4520), // --plankEdge
+    bar = Color(0xFF2C1E11), // --bar
+    barInk = Color(0xFFF9EFDC), // --barInk
+    barHover = Color(0xFF4A3520), // --barHover
+    soft = SoftLight,
+    page = PageLight,
+    thumbLine = ThumbLineLight,
+    rail = RailLight,
+)
 
-// ---------------------------------------------------------------------------
-// Legacy exported names — retained ONLY because out-of-scope callers (screens
-// owned by other W7 seats) still import them. `Teal` now aliases the single
-// accent; the rest are the file-kind / status icon palette, which §5 keeps
-// icon-only. New code must use MaterialTheme.colorScheme instead.
-// ---------------------------------------------------------------------------
-val Teal = AccentLight
-val Cyan = Color(0xFF026AA2)
-val Violet = Color(0xFF6941C6)
-val Amber = Color(0xFFB54708)
-val Rose = DangerLight
-val Mint = Color(0xFF067647)
-val IconNeutral = Color(0xFF667085)
+private val ShelfDark = ShelfPalette(
+    plank = Color(0xFF0E0805),
+    plankTop = Color(0xFF7A4E24),
+    plankEdge = Color(0xFF000000),
+    bar = Color(0xFFF7EBD8),
+    barInk = Color(0xFF2C1E11),
+    barHover = Color(0xFFE4CFA6),
+    soft = SoftDark,
+    page = PageDark,
+    thumbLine = ThumbLineDark,
+    rail = RailDark,
+)
+
+private val LocalShelfPalette = staticCompositionLocalOf { ShelfLight }
+
+/** Shelf-only tokens (ledge, docked bar, page covers) for the current theme. */
+val MaterialTheme.shelf: ShelfPalette
+    @Composable
+    @ReadOnlyComposable
+    get() = LocalShelfPalette.current
 
 private val LightColors = lightColorScheme(
     primary = AccentLight,
-    onPrimary = Color.White,
-    primaryContainer = AccentContainerLight,
-    onPrimaryContainer = AccentOnContainerLight,
-    // Secondary/tertiary are neutrals — the accent is the only brand color.
-    secondary = TextVariantLight,
-    onSecondary = Color.White,
+    onPrimary = AccentOnLight,
+    primaryContainer = AccentSoftLight,
+    onPrimaryContainer = InkLight,
+    // Secondary/tertiary are warm neutrals — clay is the only brand colour.
+    secondary = SoftLight,
+    onSecondary = SurfaceLight,
     secondaryContainer = Surface2Light,
-    onSecondaryContainer = TextLight,
-    tertiary = TextVariantLight,
-    onTertiary = Color.White,
+    onSecondaryContainer = InkLight,
+    tertiary = SoftLight,
+    onTertiary = SurfaceLight,
     tertiaryContainer = Surface2Light,
-    onTertiaryContainer = TextLight,
+    onTertiaryContainer = InkLight,
     background = BgLight,
-    onBackground = TextLight,
+    onBackground = InkLight,
     surface = SurfaceLight,
-    onSurface = TextLight,
+    onSurface = InkLight,
     surfaceVariant = Surface2Light,
-    onSurfaceVariant = TextVariantLight,
+    onSurfaceVariant = MutedLight,
     surfaceContainerLowest = SurfaceLight,
-    surfaceContainerLow = SurfaceLight,
+    surfaceContainerLow = RailLight,
     surfaceContainer = Surface2Light,
     surfaceContainerHigh = Surface2Light,
     surfaceContainerHighest = Surface2Light,
-    outline = OutlineLight,
-    outlineVariant = BorderLight,
+    outline = LineLight,
+    outlineVariant = LineSoftLight,
     error = DangerLight,
     onError = Color.White,
     errorContainer = DangerContainerLight,
@@ -112,29 +157,29 @@ private val LightColors = lightColorScheme(
 private val DarkColors = darkColorScheme(
     primary = AccentDark,
     onPrimary = AccentOnDark,
-    primaryContainer = AccentContainerDark,
-    onPrimaryContainer = AccentOnContainerDark,
-    secondary = TextVariantDark,
+    primaryContainer = AccentSoftDark,
+    onPrimaryContainer = InkDark,
+    secondary = SoftDark,
     onSecondary = BgDark,
     secondaryContainer = Surface2Dark,
-    onSecondaryContainer = TextDark,
-    tertiary = TextVariantDark,
+    onSecondaryContainer = InkDark,
+    tertiary = SoftDark,
     onTertiary = BgDark,
     tertiaryContainer = Surface2Dark,
-    onTertiaryContainer = TextDark,
+    onTertiaryContainer = InkDark,
     background = BgDark,
-    onBackground = TextDark,
+    onBackground = InkDark,
     surface = SurfaceDark,
-    onSurface = TextDark,
+    onSurface = InkDark,
     surfaceVariant = Surface2Dark,
-    onSurfaceVariant = TextVariantDark,
+    onSurfaceVariant = MutedDark,
     surfaceContainerLowest = BgDark,
-    surfaceContainerLow = SurfaceDark,
+    surfaceContainerLow = RailDark,
     surfaceContainer = Surface2Dark,
     surfaceContainerHigh = Surface2Dark,
     surfaceContainerHighest = Surface2Dark,
-    outline = OutlineDark,
-    outlineVariant = BorderDark,
+    outline = LineDark,
+    outlineVariant = LineSoftDark,
     error = DangerDark,
     onError = Color(0xFF2B0D0A),
     errorContainer = DangerContainerDark,
@@ -142,78 +187,79 @@ private val DarkColors = darkColorScheme(
     scrim = Color.Black,
 )
 
-// Token type scale (§5): display 28 / title 24·20·16 / body 14 / body-sm 13 /
-// caption 12 / label 11, weights 400/600/700 only, system font stack.
+// Shelf type scale: display/headline + folder & server names are Fraunces
+// (the serif contract); body/label are Instrument Sans; mono roles set
+// PlexMonoFamily at the call site. Sizes unchanged from the previous scale.
 private val AegisTypography = Typography(
     displaySmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
+        fontFamily = FrauncesFamily,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 28.sp,
         lineHeight = 34.sp,
     ),
     headlineMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
+        fontFamily = FrauncesFamily,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 24.sp,
         lineHeight = 30.sp,
     ),
     headlineSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = FrauncesFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 20.sp,
         lineHeight = 26.sp,
     ),
     titleLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = FrauncesFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 20.sp,
         lineHeight = 26.sp,
     ),
     titleMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = InstrumentSansFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp,
         lineHeight = 22.sp,
     ),
     titleSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = InstrumentSansFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
         lineHeight = 20.sp,
     ),
     bodyLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = InstrumentSansFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 20.sp,
     ),
     bodyMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = InstrumentSansFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 20.sp,
     ),
     bodySmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = InstrumentSansFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 13.sp,
         lineHeight = 18.sp,
     ),
     labelLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = InstrumentSansFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 13.sp,
         lineHeight = 18.sp,
     ),
     labelMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = InstrumentSansFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 12.sp,
         lineHeight = 16.sp,
         letterSpacing = 0.4.sp,
     ),
     labelSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = InstrumentSansFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 11.sp,
         lineHeight = 14.sp,
@@ -221,7 +267,7 @@ private val AegisTypography = Typography(
     ),
 )
 
-// Token radii (§5): 4 / 8 / 12 / 16.
+// Shelf radii: covers 8, rows/cards 12–16, pills full.
 private val AegisShapes = Shapes(
     extraSmall = RoundedCornerShape(4.dp),
     small = RoundedCornerShape(8.dp),
@@ -246,10 +292,14 @@ fun AegisLanTheme(
             }
         }
     }
-    MaterialTheme(
-        colorScheme = colors,
-        typography = AegisTypography,
-        shapes = AegisShapes,
-        content = content,
-    )
+    CompositionLocalProvider(
+        LocalShelfPalette provides if (darkTheme) ShelfDark else ShelfLight,
+    ) {
+        MaterialTheme(
+            colorScheme = colors,
+            typography = AegisTypography,
+            shapes = AegisShapes,
+            content = content,
+        )
+    }
 }

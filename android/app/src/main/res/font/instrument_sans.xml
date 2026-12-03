@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Shelf UI/body family (SHELF-V5.md §8): Instrument Sans, OFL 1.1 — see assets/licenses/OFL-instrumentsans.txt -->
+<font-family xmlns:android="http://schemas.android.com/apk/res/android">
+    <font
+        android:fontStyle="normal"
+        android:fontWeight="400"
+        android:font="@font/instrument_sans_400" />
+    <font
+        android:fontStyle="normal"
+        android:fontWeight="500"
+        android:font="@font/instrument_sans_500" />
+    <font
+        android:fontStyle="normal"
+        android:fontWeight="600"
+        android:font="@font/instrument_sans_600" />
+    <font
+        android:fontStyle="normal"
+        android:fontWeight="700"
+        android:font="@font/instrument_sans_700" />
+</font-family>

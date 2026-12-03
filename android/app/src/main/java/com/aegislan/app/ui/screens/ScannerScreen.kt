@@ -68,7 +68,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.aegislan.app.data.ScanResult
 import com.aegislan.app.data.parseScan
-import com.aegislan.app.ui.theme.Teal
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
@@ -99,7 +98,7 @@ fun ScannerScreen(onResult: (ScanResult) -> Unit, onClose: () -> Unit) {
     Box(
         Modifier
             .fillMaxSize()
-            .background(Color(0xFF03060C)),
+            .background(Color(0xFF140C06)),
     ) {
         if (granted) {
             CameraPreview(
@@ -170,13 +169,13 @@ fun ScannerScreen(onResult: (ScanResult) -> Unit, onClose: () -> Unit) {
                     Box(
                         Modifier
                             .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(99.dp))
-                            .border(1.dp, Teal.copy(alpha = 0.30f), RoundedCornerShape(99.dp))
+                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), RoundedCornerShape(99.dp))
                             .padding(horizontal = 14.dp, vertical = 8.dp),
                     ) {
                         Text(
                             "Pairing codes sign you in automatically — no PIN needed",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Teal,
+                            color = MaterialTheme.colorScheme.primary,
                         )
                     }
                     Spacer(Modifier.height(26.dp))
@@ -301,7 +300,7 @@ private fun QrOverlay() {
 
             val stroke = 3.dp.toPx()
             val arm = side * 0.14f
-            val color = Teal
+            val color = Color(0xFFF0924C) // Shelf dark-room clay (prototype --acc, dark)
             fun corner(x: Float, y: Float, dx: Float, dy: Float) {
                 drawLine(color, Offset(x, y), Offset(x + dx, y), strokeWidth = stroke, cap = StrokeCap.Round)
                 drawLine(color, Offset(x, y), Offset(x, y + dy), strokeWidth = stroke, cap = StrokeCap.Round)
@@ -333,14 +332,14 @@ private fun PermissionPanel(onRequest: () -> Unit, onOpenSettings: () -> Unit) {
         Box(
             Modifier
                 .size(74.dp)
-                .background(Teal.copy(alpha = 0.10f), RoundedCornerShape(22.dp))
-                .border(1.dp, Teal.copy(alpha = 0.25f), RoundedCornerShape(22.dp)),
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), RoundedCornerShape(22.dp))
+                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), RoundedCornerShape(22.dp)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 Icons.Rounded.QrCodeScanner,
                 contentDescription = null,
-                tint = Teal,
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(34.dp),
             )
         }
@@ -364,8 +363,8 @@ private fun PermissionPanel(onRequest: () -> Unit, onOpenSettings: () -> Unit) {
             onClick = onRequest,
             shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(
-                containerColor = Teal,
-                contentColor = Color(0xFF03110F),
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
             ),
         ) {
             Icon(Icons.Rounded.Lock, null, modifier = Modifier.size(16.dp))

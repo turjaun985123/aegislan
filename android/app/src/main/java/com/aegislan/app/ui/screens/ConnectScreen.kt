@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -32,7 +33,6 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,15 +55,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aegislan.app.AegisViewModel
@@ -75,14 +79,11 @@ import com.aegislan.app.data.ScanResult
 import com.aegislan.app.ui.components.AuroraBackdrop
 import com.aegislan.app.ui.components.BrandMark
 import com.aegislan.app.ui.components.GlassCard
-import com.aegislan.app.ui.components.ModePill
+import com.aegislan.app.ui.components.Ledge
+import com.aegislan.app.ui.components.ModeTag
 import com.aegislan.app.ui.components.modeLabel
-import com.aegislan.app.ui.components.modeTone
-import com.aegislan.app.ui.theme.Cyan
-import com.aegislan.app.ui.theme.Mint
-import com.aegislan.app.ui.theme.Rose
-import com.aegislan.app.ui.theme.Teal
-import com.aegislan.app.ui.theme.Violet
+import com.aegislan.app.ui.theme.PlexMonoFamily
+import com.aegislan.app.ui.theme.ShelfText
 
 @Composable
 fun ConnectScreen(
@@ -155,7 +156,7 @@ fun ConnectScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                ModePill("HTTP · LAN", Teal)
+                ModeTag("HTTP · LAN")
             }
 
             Spacer(Modifier.height(38.dp))
@@ -173,15 +174,22 @@ fun ConnectScreen(
             )
 
             Spacer(Modifier.height(26.dp))
+            // Server plate: the pairing card stands on the ledge.
+            Ledge(Modifier.padding(horizontal = 8.dp))
             GlassCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         Modifier
                             .size(30.dp)
-                            .background(Teal.copy(alpha = 0.12f), CircleShape),
+                            .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Rounded.Lock, null, tint = Teal, modifier = Modifier.size(16.dp))
+                        Icon(
+                            Icons.Rounded.Lock,
+                            null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
                     }
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
@@ -201,6 +209,7 @@ fun ConnectScreen(
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Server address") },
                     placeholder = { Text("192.168.1.20:8080") },
+                    textStyle = TextStyle(fontFamily = PlexMonoFamily),
                     singleLine = true,
                     shape = RoundedCornerShape(15.dp),
                     keyboardOptions = KeyboardOptions(
@@ -209,42 +218,41 @@ fun ConnectScreen(
                     ),
                     colors = fieldColors(),
                 )
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = pin,
-                    onValueChange = { value -> pin = value.filter { it.isDigit() }.take(12) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(pinFocusRequester),
-                    label = { Text("Pairing PIN") },
-                    placeholder = { Text("6 digits shown in the terminal") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(15.dp),
-                    visualTransformation = if (pinVisible) {
-                        VisualTransformation.None
-                    } else {
-                        PasswordVisualTransformation()
-                    },
-                    trailingIcon = {
-                        IconButton(onClick = { pinVisible = !pinVisible }) {
-                            Icon(
-                                if (pinVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                contentDescription = if (pinVisible) "Hide PIN" else "Show PIN",
-                            )
+                Spacer(Modifier.height(16.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Pairing PIN",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = { pinVisible = !pinVisible }) {
+                        Icon(
+                            if (pinVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = if (pinVisible) "Hide PIN" else "Show PIN",
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                // Shelf PIN boxes (prototype .pinboxes): six mono cells over a
+                // hidden BasicTextField that owns the actual input + focus.
+                PinBoxes(
+                    pin = pin,
+                    onPinChange = { value -> pin = value.filter { it.isDigit() }.take(6) },
+                    visible = pinVisible,
+                    focusRequester = pinFocusRequester,
+                    onDone = {
+                        if (serverUrl.isNotBlank() && pin.isNotBlank() && !busy) {
+                            viewModel.connect(serverUrl, pin)
                         }
                     },
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.NumberPassword,
-                        imeAction = ImeAction.Done,
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onDone = {
-                            if (serverUrl.isNotBlank() && pin.isNotBlank() && !busy) {
-                                viewModel.connect(serverUrl, pin)
-                            }
-                        },
-                    ),
-                    colors = fieldColors(),
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Six digits, shown in the server terminal. A scanned pairing " +
+                        "code signs you in on its own and expires after five minutes.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
                 state.notice?.let { message ->
@@ -254,17 +262,11 @@ fun ConnectScreen(
                             .fillMaxWidth()
                             // A11y (W9-C): announce informational notices.
                             .semantics { liveRegion = LiveRegionMode.Polite }
-                            .background(Teal.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
-                            .border(1.dp, Teal.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(12.dp))
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
                             .padding(horizontal = 12.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(
-                            Modifier
-                                .size(6.dp)
-                                .background(Teal, CircleShape),
-                        )
-                        Spacer(Modifier.width(8.dp))
                         Text(
                             message,
                             style = MaterialTheme.typography.bodySmall,
@@ -281,17 +283,11 @@ fun ConnectScreen(
                             // A11y (W9-C): auth/pairing errors interrupt —
                             // the user must hear why pairing failed.
                             .semantics { liveRegion = LiveRegionMode.Assertive }
-                            .background(Rose.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
-                            .border(1.dp, Rose.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.errorContainer, RoundedCornerShape(12.dp))
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
                             .padding(horizontal = 12.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(
-                            Modifier
-                                .size(6.dp)
-                                .background(Rose, CircleShape),
-                        )
-                        Spacer(Modifier.width(8.dp))
                         Text(
                             message,
                             style = MaterialTheme.typography.bodySmall,
@@ -321,16 +317,12 @@ fun ConnectScreen(
                         .fillMaxWidth()
                         .height(50.dp),
                     shape = RoundedCornerShape(15.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Teal,
-                        contentColor = Color(0xFF03110F),
-                    ),
                 ) {
                     if (busy) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
-                            color = Color(0xFF03110F),
+                            color = MaterialTheme.colorScheme.onPrimary,
                         )
                         Spacer(Modifier.width(10.dp))
                         Text("Pairing…", fontWeight = FontWeight.SemiBold)
@@ -395,8 +387,8 @@ fun ConnectScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(3.dp),
-                    color = Teal,
-                    trackColor = Teal.copy(alpha = 0.12f),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -431,7 +423,7 @@ fun ConnectScreen(
                 Modifier
                     .fillMaxWidth()
                     .background(
-                        MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+                        MaterialTheme.colorScheme.surface,
                         RoundedCornerShape(18.dp),
                     )
                     .border(
@@ -442,11 +434,11 @@ fun ConnectScreen(
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                FooterBadge(Icons.Rounded.Lock, "PIN pairing", Teal)
+                FooterBadge(Icons.Rounded.Lock, "PIN pairing", MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.width(10.dp))
-                FooterBadge(Icons.Rounded.Wifi, "LAN only", Cyan)
+                FooterBadge(Icons.Rounded.Wifi, "LAN only", MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.width(10.dp))
-                FooterBadge(Icons.Rounded.CloudOff, "No cloud", Violet)
+                FooterBadge(Icons.Rounded.CloudOff, "No cloud", MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Spacer(Modifier.height(14.dp))
             Text(
@@ -465,7 +457,7 @@ private fun DiscoveredCard(server: DiscoveredServer, onClick: () -> Unit) {
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
+        color = MaterialTheme.colorScheme.surface,
         border = androidx.compose.foundation.BorderStroke(
             1.dp,
             MaterialTheme.colorScheme.outlineVariant,
@@ -478,14 +470,19 @@ private fun DiscoveredCard(server: DiscoveredServer, onClick: () -> Unit) {
             Box(
                 Modifier
                     .size(38.dp)
-                    .background(Teal.copy(alpha = 0.12f), RoundedCornerShape(12.dp)),
+                    .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(12.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.Wifi, null, tint = Teal, modifier = Modifier.size(19.dp))
+                Icon(
+                    Icons.Rounded.Wifi,
+                    null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(19.dp),
+                )
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(
+                ShelfText(
                     server.hostname,
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 1,
@@ -494,6 +491,7 @@ private fun DiscoveredCard(server: DiscoveredServer, onClick: () -> Unit) {
                 Text(
                     server.url,
                     style = MaterialTheme.typography.bodySmall,
+                    fontFamily = PlexMonoFamily,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -501,16 +499,13 @@ private fun DiscoveredCard(server: DiscoveredServer, onClick: () -> Unit) {
                 Text(
                     "${server.root} · ${modeLabel(server.mode)}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = modeTone(server.mode),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             Spacer(Modifier.width(8.dp))
-            ModePill(
-                if (server.requiresPin) "PIN" else "Open",
-                if (server.requiresPin) Mint else Teal,
-            )
+            ModeTag(if (server.requiresPin) "PIN" else "Open")
         }
     }
 }
@@ -532,12 +527,96 @@ private fun FooterBadge(
     }
 }
 
+/**
+ * Six Shelf PIN boxes over one BasicTextField: the field owns input, focus
+ * and the keyboard; the boxes are its decoration. Digits render in Plex
+ * Mono (or as bullets while hidden); the next empty box carries the clay
+ * border while focused. Clay here marks the active input, not a status.
+ */
+@Composable
+private fun PinBoxes(
+    pin: String,
+    onPinChange: (String) -> Unit,
+    visible: Boolean,
+    focusRequester: FocusRequester,
+    onDone: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    BasicTextField(
+        value = pin,
+        onValueChange = onPinChange,
+        modifier = Modifier
+            .fillMaxWidth()
+            .focusRequester(focusRequester)
+            .onFocusChanged { focused = it.isFocused }
+            .semantics { contentDescription = "Pairing PIN, 6 digits" },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.NumberPassword,
+            imeAction = ImeAction.Done,
+        ),
+        keyboardActions = KeyboardActions(onDone = { onDone() }),
+        cursorBrush = SolidColor(Color.Transparent),
+        textStyle = TextStyle(color = Color.Transparent),
+        decorationBox = { innerTextField ->
+            Box(Modifier.fillMaxWidth()) {
+                // The real editable field, invisible, stretched over the
+                // boxes so taps anywhere on the row focus it and type.
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(56.dp)
+                        .alpha(0f),
+                ) {
+                    innerTextField()
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally),
+                ) {
+                repeat(6) { index ->
+                    val char = pin.getOrNull(index)
+                    val active = focused && index == pin.length.coerceAtMost(5)
+                    Box(
+                        Modifier
+                            .size(width = 46.dp, height = 56.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .border(
+                                1.dp,
+                                if (active) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outline
+                                },
+                                RoundedCornerShape(12.dp),
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            when {
+                                char == null -> ""
+                                visible -> char.toString()
+                                else -> "•"
+                            },
+                            style = MaterialTheme.typography.titleLarge,
+                            fontFamily = PlexMonoFamily,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+                }
+            }
+        },
+    )
+}
+
 @Composable
 private fun fieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = Teal,
+    focusedBorderColor = MaterialTheme.colorScheme.primary,
     unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-    focusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
-    unfocusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.30f),
-    cursorColor = Teal,
-    focusedLabelColor = Teal,
+    focusedContainerColor = MaterialTheme.colorScheme.surface,
+    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+    cursorColor = MaterialTheme.colorScheme.primary,
+    focusedLabelColor = MaterialTheme.colorScheme.primary,
 )

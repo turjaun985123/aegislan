@@ -993,6 +993,22 @@ class AegisViewModel(app: Application) : AndroidViewModel(app) {
 
     fun fileUrl(path: String): String? = api?.fileUrl(path)
 
+    /**
+     * Shelf folder covers: paths of up to three images inside the folder at
+     * [path], for the ledge fan in the vault grid. Read-only UI query over
+     * the existing list endpoint; any failure yields an empty list and the
+     * UI falls back to the per-kind cover treatment.
+     */
+    suspend fun folderThumbs(path: String): List<String> {
+        val client = api ?: return emptyList()
+        return withContext(Dispatchers.IO) {
+            runCatching { client.list(path) }.getOrDefault(emptyList())
+                .filter { it.kind == "image" }
+                .take(3)
+                .map { it.path }
+        }
+    }
+
     fun logout() {
         val client = api
         health.stop()

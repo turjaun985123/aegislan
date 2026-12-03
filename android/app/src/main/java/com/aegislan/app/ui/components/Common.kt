@@ -17,19 +17,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Android
-import androidx.compose.material.icons.rounded.Archive
-import androidx.compose.material.icons.rounded.Audiotrack
-import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.InsertDriveFile
-import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -38,31 +31,24 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.aegislan.app.ui.theme.Amber
-import com.aegislan.app.ui.theme.Cyan
-import com.aegislan.app.ui.theme.IconNeutral
-import com.aegislan.app.ui.theme.Mint
-import com.aegislan.app.ui.theme.Rose
-import com.aegislan.app.ui.theme.Teal
-import com.aegislan.app.ui.theme.Violet
+import androidx.compose.ui.unit.sp
+import com.aegislan.app.ui.theme.FrauncesFamily
+import com.aegislan.app.ui.theme.shelf
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
  * Plain full-screen container on the theme background. Name/signature kept
- * for existing screens; the former gradient/orb backdrop is gone (§5: no
- * gradients, glass, glows — every surface fully opaque).
+ * for existing screens; Shelf has no gradients, glass or glows — every
+ * surface is fully opaque warm paper / charcoal.
  */
 @Composable
 fun AuroraBackdrop(
@@ -78,9 +64,8 @@ fun AuroraBackdrop(
 }
 
 /**
- * Flat card: opaque theme surface, 1dp outlineVariant border, 12dp radius
- * (token r-lg). Name/signature kept for existing screens; no alpha fills,
- * no dark-mode reads — colors come from MaterialTheme only.
+ * Flat Shelf card: opaque theme surface, 1dp outlineVariant border, 12dp
+ * radius. Name/signature kept for existing screens.
  */
 @Composable
 fun GlassCard(
@@ -101,82 +86,94 @@ fun GlassCard(
     }
 }
 
+/**
+ * The wooden ledge from the Shelf prototype: a plankTop highlight strip
+ * over a plank body, with a soft plankEdge shadow line underneath. Folder
+ * covers and the server plate sit on it.
+ */
 @Composable
-fun BrandMark(size: Dp = 40.dp, modifier: Modifier = Modifier) {
-    // Flattened logo (§5): solid single-color shield in the theme accent.
-    val accent = MaterialTheme.colorScheme.primary
-    Canvas(modifier.size(size)) {
-        val s = this.size.minDimension
-        val shield = Path().apply {
-            moveTo(s * 0.50f, s * 0.08f)
-            lineTo(s * 0.86f, s * 0.22f)
-            lineTo(s * 0.86f, s * 0.51f)
-            cubicTo(s * 0.86f, s * 0.73f, s * 0.70f, s * 0.87f, s * 0.50f, s * 0.94f)
-            cubicTo(s * 0.30f, s * 0.87f, s * 0.14f, s * 0.73f, s * 0.14f, s * 0.51f)
-            lineTo(s * 0.14f, s * 0.22f)
-            close()
-        }
-        drawPath(
-            path = shield,
-            color = accent,
-            style = Stroke(
-                width = s * 0.055f,
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round,
-            ),
+fun Ledge(modifier: Modifier = Modifier) {
+    val shelf = MaterialTheme.shelf
+    Column(modifier) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .background(shelf.plankTop),
         )
-        drawLine(
-            color = accent,
-            start = Offset(s * 0.50f, s * 0.36f),
-            end = Offset(s * 0.50f, s * 0.50f),
-            strokeWidth = s * 0.055f,
-            cap = StrokeCap.Round,
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .background(shelf.plank),
         )
-        drawCircle(color = accent, radius = s * 0.058f, center = Offset(s * 0.50f, s * 0.58f))
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(5.dp)
+                .background(shelf.plankEdge.copy(alpha = 0.28f)),
+        )
     }
 }
 
 @Composable
-fun ModePill(label: String, tone: Color, modifier: Modifier = Modifier) {
-    Row(
-        modifier
-            .clip(RoundedCornerShape(99.dp))
-            .background(tone.copy(alpha = 0.12f))
-            .border(1.dp, tone.copy(alpha = 0.30f), RoundedCornerShape(99.dp))
-            .padding(horizontal = 9.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(tone),
-        )
-        Spacer(Modifier.width(6.dp))
-        Text(
-            label,
-            // A11y (W9-C): was hard-coded 10sp/0.4sp micro-type; use the
-            // 11sp labelSmall token (its own letter-spacing comes with it).
-            style = MaterialTheme.typography.labelSmall,
-            color = tone,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
+fun BrandMark(size: Dp = 40.dp, modifier: Modifier = Modifier) {
+    // Shelf wordmark glyph: three book spines standing on a plank, drawn in
+    // clay + ink + muted — flat shapes only, no shield, no gradient.
+    val clay = MaterialTheme.colorScheme.primary
+    val ink = MaterialTheme.colorScheme.onBackground
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val plank = MaterialTheme.shelf.plankTop
+    Canvas(modifier.size(size)) {
+        val s = this.size.minDimension
+        val baseY = s * 0.80f
+        fun book(x: Float, w: Float, h: Float, color: Color) {
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(x, baseY - h),
+                size = Size(w, h),
+                cornerRadius = CornerRadius(s * 0.03f, s * 0.03f),
+            )
+        }
+        book(s * 0.16f, s * 0.17f, s * 0.52f, clay)
+        book(s * 0.37f, s * 0.17f, s * 0.64f, ink)
+        book(s * 0.58f, s * 0.17f, s * 0.44f, muted)
+        // The plank the books stand on.
+        drawRoundRect(
+            color = plank,
+            topLeft = Offset(s * 0.08f, baseY),
+            size = Size(s * 0.84f, s * 0.09f),
+            cornerRadius = CornerRadius(s * 0.04f, s * 0.04f),
         )
     }
+}
+
+/**
+ * Server mode as typography (user ruling: status is wording, never colour).
+ * The old coloured dot-pill is gone; a mode is just a quiet label.
+ */
+@Composable
+fun ModeTag(label: String, modifier: Modifier = Modifier) {
+    Text(
+        label,
+        modifier = modifier,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+    )
 }
 
 @Composable
 fun StatTile(
     label: String,
     value: String,
-    tint: Color,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier) {
         Text(
             value,
             style = MaterialTheme.typography.titleLarge,
-            color = tint,
+            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
         )
         Spacer(Modifier.height(2.dp))
@@ -189,37 +186,160 @@ fun StatTile(
     }
 }
 
-fun fileIcon(kind: String): Pair<ImageVector, Color> = when (kind) {
-    "folder" -> Icons.Rounded.Folder to Amber
-    "image" -> Icons.Rounded.Image to Violet
-    "video" -> Icons.Rounded.Movie to Rose
-    "audio" -> Icons.Rounded.Audiotrack to Mint
-    "pdf" -> Icons.Rounded.PictureAsPdf to Rose
-    "archive" -> Icons.Rounded.Archive to Amber
-    "apk" -> Icons.Rounded.Android to Mint
-    "code" -> Icons.Rounded.Code to Cyan
-    "text" -> Icons.Rounded.Description to Teal
-    else -> Icons.Rounded.InsertDriveFile to IconNeutral
-}
-
+/**
+ * Per-kind cover treatment from the Shelf prototype, drawn flat in warm
+ * neutrals with clay reserved for cover-art details (a document's title
+ * bar, a waveform, a box band) — never for status. [label] is the file
+ * extension or initial used by the box/apk treatments.
+ */
 @Composable
-fun FileGlyph(kind: String, size: Dp = 40.dp) {
-    val (icon, tint) = fileIcon(kind)
+fun CoverArt(kind: String, label: String? = null, modifier: Modifier = Modifier) {
+    val shelf = MaterialTheme.shelf
+    val ink = MaterialTheme.colorScheme.onSurface
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val soft = shelf.soft
+    val clay = MaterialTheme.colorScheme.primary
     Box(
-        Modifier
-            .size(size)
-            .clip(RoundedCornerShape(size * 0.32f))
-            .background(tint.copy(alpha = 0.12f))
-            .border(1.dp, tint.copy(alpha = 0.18f), RoundedCornerShape(size * 0.32f)),
+        modifier
+            .background(
+                when (kind) {
+                    "text", "code", "pdf" -> shelf.page
+                    "apk" -> MaterialTheme.colorScheme.primaryContainer
+                    else -> MaterialTheme.colorScheme.surfaceVariant
+                },
+            ),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            icon,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(size * 0.50f),
-        )
+        when (kind) {
+            "text", "code", "pdf" -> Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 9.dp, vertical = 7.dp),
+            ) {
+                // Document page: clay title bar, then ruled lines.
+                Box(
+                    Modifier
+                        .fillMaxWidth(0.55f)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(clay),
+                )
+                Spacer(Modifier.height(5.dp))
+                listOf(1f, 0.78f, 0.9f).forEach { frac ->
+                    Box(
+                        Modifier
+                            .fillMaxWidth(frac)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color(0xFFCBB894)),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+                Spacer(Modifier.weight(1f))
+                if (!label.isNullOrBlank()) {
+                    Text(
+                        label.uppercase(),
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp,
+                        color = Color(0xFF8A6B42),
+                        maxLines = 1,
+                    )
+                }
+            }
+            "audio" -> Row(
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+            ) {
+                // Waveform bars in clay — cover art, not a status.
+                listOf(0.35f, 0.6f, 0.9f, 0.5f, 0.75f, 0.4f).forEach { frac ->
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxSize(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(28.dp * frac + 4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(clay),
+                        )
+                    }
+                }
+            }
+            "archive" -> Column(Modifier.fillMaxSize()) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(10.dp)
+                        .background(clay),
+                )
+                Box(
+                    Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        (label ?: "ZIP").uppercase().take(4),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.7.sp,
+                        color = soft,
+                        maxLines = 1,
+                    )
+                }
+            }
+            "apk" -> Text(
+                (label?.firstOrNull()?.uppercase() ?: "A"),
+                fontFamily = FrauncesFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 20.sp,
+                color = clay,
+                maxLines = 1,
+            )
+            "video" -> Icon(
+                Icons.Rounded.PlayArrow,
+                contentDescription = null,
+                tint = ink,
+                modifier = Modifier.size(22.dp),
+            )
+            "image" -> Icon(
+                Icons.Rounded.Image,
+                contentDescription = null,
+                tint = muted,
+                modifier = Modifier.size(20.dp),
+            )
+            "folder" -> Icon(
+                Icons.Rounded.Folder,
+                contentDescription = null,
+                tint = soft,
+                modifier = Modifier.size(20.dp),
+            )
+            else -> Icon(
+                Icons.Rounded.InsertDriveFile,
+                contentDescription = null,
+                tint = muted,
+                modifier = Modifier.size(20.dp),
+            )
+        }
     }
+}
+
+/** Small square cover used in file rows and the preview header. */
+@Composable
+fun FileGlyph(kind: String, size: Dp = 40.dp, label: String? = null) {
+    CoverArt(
+        kind = kind,
+        label = label,
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(size * 0.18f))
+            .border(1.dp, MaterialTheme.shelf.thumbLine, RoundedCornerShape(size * 0.18f)),
+    )
 }
 
 @Composable
@@ -276,13 +396,6 @@ fun formatRelative(epochMs: Long): String {
 
 fun formatClock(iso: String): String {
     return if (iso.length >= 19 && iso[10] == 'T') iso.substring(11, 19) else iso.takeLast(8)
-}
-
-fun modeTone(mode: String): Color = when (mode) {
-    "read-only" -> Cyan
-    "locked" -> Violet
-    "open-rw" -> Amber
-    else -> Teal
 }
 
 fun modeLabel(mode: String): String = when (mode) {
