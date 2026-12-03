@@ -723,6 +723,9 @@ HttpResponse Router::route(const HttpRequest& req,
         if (path == "/favicon.svg" || path == "/favicon.ico") {
             return handle_asset("/favicon.svg", req);
         }
+        if (path == "/favicon-32.png") return handle_asset("/favicon-32.png", req);
+        if (path == "/apple-touch-icon.png") return handle_asset("/apple-touch-icon.png", req);
+        if (path == "/icon-192.png") return handle_asset("/icon-192.png", req);
         if (path == "/manifest.webmanifest") return handle_asset("/manifest.webmanifest", req);
     }
 

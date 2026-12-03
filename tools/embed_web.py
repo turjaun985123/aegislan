@@ -26,6 +26,11 @@ ASSETS: dict[str, tuple[str, str]] = {
     "app.js": ("/assets/app.js", "text/javascript; charset=utf-8"),
     "logo.svg": ("/logo.svg", "image/svg+xml"),
     "favicon.svg": ("/favicon.svg", "image/svg+xml"),
+    # Logo PNG fallbacks (Shelf bars mark, docs/logo.svg is the master):
+    # legacy favicon size, iOS touch icon, PWA icon.
+    "favicon-32.png": ("/favicon-32.png", "image/png"),
+    "apple-touch-icon.png": ("/apple-touch-icon.png", "image/png"),
+    "icon-192.png": ("/icon-192.png", "image/png"),
     "manifest.webmanifest": ("/manifest.webmanifest", "application/manifest+json"),
     # Embedded fonts (Shelf rollout): local files only, served same-origin
     # under the existing CSP font-src 'self'. Licences ship alongside.
@@ -58,7 +63,7 @@ ASSETS: dict[str, tuple[str, str]] = {
 }
 
 # Assets whose bytes must be embedded verbatim (never decoded as text).
-BINARY_ASSETS = {name for name in ASSETS if name.endswith(".woff2")}
+BINARY_ASSETS = {name for name in ASSETS if name.endswith((".woff2", ".png"))}
 
 DELIM = "AEGISLAN_WEB"
 

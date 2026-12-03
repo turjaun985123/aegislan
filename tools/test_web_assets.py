@@ -31,9 +31,11 @@ def main() -> int:
     args = parser.parse_args()
     web_dir: Path = args.web
 
-    binaries = sorted(p for p in web_dir.rglob("*.woff2") if p.is_file())
+    binaries = sorted(
+        p for p in web_dir.rglob("*") if p.is_file() and p.suffix in (".woff2", ".png")
+    )
     if not binaries:
-        print("test_web_assets: no .woff2 assets found — nothing to verify", file=sys.stderr)
+        print("test_web_assets: no binary assets found — nothing to verify", file=sys.stderr)
         return 1
 
     with tempfile.TemporaryDirectory() as tmp:

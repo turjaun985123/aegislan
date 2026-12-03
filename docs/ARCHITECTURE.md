@@ -301,6 +301,21 @@ Binding rules (both platforms):
 - Radii and spacing follow the prototype token set; motion respects
   reduced-motion settings; touch targets ≥ 44 px web / ≥ 48 dp Android.
 
+### Logo (v2.2.3)
+
+One mark everywhere: the three book spines on a plank (the in-app
+`BrandMark`). The master vector is **`docs/logo.svg`** — change it
+there first. Derivatives: `server/web/logo.svg` + `favicon.svg`
+(same file, plus PNG fallbacks `favicon-32.png`,
+`apple-touch-icon.png`, `icon-192.png`, all embedded through
+`tools/embed_web.py` and byte-verified in CI), and the Android
+adaptive icon (`res/drawable/ic_launcher_foreground.xml`, same
+geometry on `@color/ic_launcher_background` `#1D140D`, with
+`ic_launcher_foreground_mono.xml` for themed icons and the transfer
+notification small icon). Presentation colours are the Shelf dark
+header's: clay `#F0924C`, cream `#F7EBD8`, tan `#BFA27C`, plank
+`#7A4E24` on `#1D140D`.
+
 ### Embedded fonts (both clients, no external requests)
 
 Custom fonts are embedded locally — nothing is fetched from a font
