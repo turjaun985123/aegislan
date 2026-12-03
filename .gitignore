@@ -47,3 +47,6 @@ venv/
 # Local runtime data
 *.log
 aegislan.pid
+
+# Rust build output (rust-server branch)
+server-rs/target/

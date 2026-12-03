@@ -1,0 +1,66 @@
+name: Rust vs C++ benchmark (branch)
+
+# On-demand benchmark for the `rust-server` branch. Builds BOTH servers
+# from source in this one job (C++ release + cargo --release), creates
+# the fixtures on the runner, runs the full metric protocol with the
+# binaries alternated per repetition, and commits the resulting
+# BENCHMARK.md back to the branch (also uploaded as a job artifact).
+# Same job / same runner is the fairness guarantee.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rust-benchmark-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  benchmark:
+    name: Benchmark C++ vs Rust (same runner)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install C++ toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-14 curl python3
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build C++ server (release)
+        run: make -C server release CXX=g++-14
+
+      - name: Build Rust server (release)
+        working-directory: server-rs
+        run: cargo build --release
+
+      - name: Run benchmark protocol
+        run: |
+          bash server-rs/bench/run_benchmark.sh \
+            "$PWD/server/build/aegislan" \
+            "$PWD/server-rs/target/release/aegislan" \
+            "$PWD/server-rs/BENCHMARK.md"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-md
+          path: server-rs/BENCHMARK.md
+          if-no-files-found: error
+
+      - name: Commit BENCHMARK.md to the branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add server-rs/BENCHMARK.md
+          if git diff --cached --quiet; then
+            echo "BENCHMARK.md unchanged; nothing to commit"
+          else
+            git commit -m "bench: C++ vs Rust results from CI benchmark run ${{ github.run_id }}"
+            git push
+          fi
