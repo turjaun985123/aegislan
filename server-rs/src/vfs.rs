@@ -132,14 +132,16 @@ fn stat_mtime_ms(st: &libc::stat) -> i64 {
     st.st_mtime * 1000 + st.st_mtime_nsec / 1_000_000
 }
 
+// The S_IF* constants are mode_t: u32 on Linux/Android, u16 on macOS —
+// normalise to the u32 the helpers take.
 fn is_reg(mode: u32) -> bool {
-    (mode & libc::S_IFMT) == libc::S_IFREG
+    (mode & (libc::S_IFMT as u32)) == (libc::S_IFREG as u32)
 }
 fn is_dir(mode: u32) -> bool {
-    (mode & libc::S_IFMT) == libc::S_IFDIR
+    (mode & (libc::S_IFMT as u32)) == (libc::S_IFDIR as u32)
 }
 fn is_lnk(mode: u32) -> bool {
-    (mode & libc::S_IFMT) == libc::S_IFLNK
+    (mode & (libc::S_IFMT as u32)) == (libc::S_IFLNK as u32)
 }
 
 struct Fd(RawFd);

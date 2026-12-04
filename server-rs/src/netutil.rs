@@ -11,6 +11,17 @@ pub struct LanInterface {
     pub broadcast: String,
 }
 
+/// The broadcast/destination member of ifaddrs: `ifa_ifu` on
+/// Linux/Android, `ifa_dstaddr` on macOS (the same union slot).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn ifa_broadcast(ifa: &libc::ifaddrs) -> *mut libc::sockaddr {
+    ifa.ifa_ifu
+}
+#[cfg(target_os = "macos")]
+fn ifa_broadcast(ifa: &libc::ifaddrs) -> *mut libc::sockaddr {
+    ifa.ifa_dstaddr
+}
+
 fn ipv4_to_string(addr: &libc::sockaddr_in) -> Option<String> {
     // s_addr bytes sit in memory in dotted order (network byte order);
     // to_ne_bytes reads them back exactly as stored.
@@ -94,10 +105,11 @@ pub fn discover_lan_interfaces() -> Vec<LanInterface> {
             Some(s) => s,
             None => continue,
         };
-        let broadcast = if !ifa.ifa_ifu.is_null()
-            && unsafe { (*(ifa.ifa_ifu)).sa_family as i32 } == libc::AF_INET
+        let baddr = ifa_broadcast(ifa);
+        let broadcast = if !baddr.is_null()
+            && unsafe { (*baddr).sa_family as i32 } == libc::AF_INET
         {
-            let bsin = unsafe { &*(ifa.ifa_ifu as *const libc::sockaddr_in) };
+            let bsin = unsafe { &*(baddr as *const libc::sockaddr_in) };
             ipv4_to_string(bsin).unwrap_or_default()
         } else {
             String::new()
