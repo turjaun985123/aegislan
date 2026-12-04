@@ -1,0 +1,140 @@
+# AegisLAN server — Rust port (`rust-server` branch)
+
+A complete Rust reimplementation of the C++ AegisLAN server at v2.2.3,
+living in `server-rs/` so the C++ tree is untouched. The parity bar: the
+existing Android app and the embedded web UI work against this server
+unchanged. The contract is `API.md` plus the C++ behaviour at `d84d322`;
+where API.md and the code disagreed, the code won (see "Known deltas").
+
+Build (CI only, per project rule): `cargo build --release` in the
+`rust-server` GitHub Actions workflow on this branch. Tests:
+`cargo test --release` plus the C++ black-box harness
+(`server/tests/integration.sh`, parameterised by `AEGISLAN_BIN`) run
+against the Rust binary in the same job.
+
+## Architecture
+
+Mirrors the C++ design deliberately, so the benchmark compares
+implementations, not frameworks:
+
+- std threads + a hand-rolled HTTP/1.x layer on raw sockets
+  (`src/http.rs`): poll-based accept loop, fixed worker pool
+  (default 8), connection queue cap 256 with the verbatim 503
+  QUEUE_FULL response, keep-alive (max 100 requests/connection), no
+  chunked encoding, no pipelining.
+- Pinned-root fd + `O_NOFOLLOW` openat chain for every filesystem
+  operation (`src/vfs.rs`) — the same confinement invariant as the C++:
+  neither `..` segments nor symlinks in any component can escape.
+- Downloads stream with `sendfile(2)`; uploads stage to
+  `.aegislan_tmp_<32 hex>` in the target directory and commit via
+  fdatasync + `renameat2(RENAME_NOREPLACE)`.
+- Auth (`src/auth.rs`): plaintext PIN compared in constant time
+  (exactly like the C++ — no KDF by design), session tokens and pairing
+  tickets stored only as SHA-256 keys, two independent per-IP lockout
+  limiters (5 failures / 60 s → 60 s lockout).
+- All randomness is fail-closed CSPRNG (`getrandom`); there is no time
+  or weak fallback anywhere. Startup refuses to run without entropy.
+
+## Crates (complete list — everything else is std/hand-rolled)
+
+| Crate | Why |
+|---|---|
+| `getrandom` 0.3 | The fail-closed CSPRNG. Hand-rolling getrandom(2) retry/partial-read semantics across platforms is exactly the kind of code that must not be improvised in a security-critical path. |
+| `sha2` 0.10 | SHA-256 for session-token and pairing-ticket storage keys. A hand-rolled SHA-256 would be reckless. |
+| `libc` 0.2 | syscall surface the port genuinely needs: openat/fstatat/sendfile/signalfd/getifaddrs/poll. The C++ uses the same syscalls directly. |
+| `qrcode` 0.14 | QR module matrix generation (byte mode, EC level L, versions 1–6 — the same envelope as the hand-rolled C++ encoder). Terminal and SVG rendering are hand-ported to match `qr.cpp` byte-for-byte given the matrix. |
+
+No web framework (no axum/actix/tokio), no async runtime, no serde —
+JSON is built and parsed by hand exactly as the C++ does, so field
+order and error strings match byte-for-byte.
+
+## Feature-parity checklist
+
+Every endpoint/behaviour from API.md + the C++ router, with its test
+coverage. Tests: **[RS]** = Rust suite (`cargo test`), **[BB]** = the
+C++ black-box harness run against the Rust binary in CI.
+
+### Endpoints
+
+| # | Endpoint / behaviour | Implemented | Tested |
+|---|---|---|---|
+| 1 | `GET /healthz` (any method) | ✅ | [BB] via /api/health flow |
+| 2 | `GET /api/health` (+ uptime_sec) | ✅ | [RS][BB] |
+| 3 | `GET /api/info` — full field order, instance_id/sid, locked-view masking, urls | ✅ | [RS][BB] |
+| 4 | `GET /api/info` census — background worker, 60 s cache, `summary_pending` + `summary:null`, exact counts | ✅ | [RS][BB] (18k-file case) |
+| 5 | `GET /api/session` | ✅ | [BB] |
+| 6 | `POST /api/auth` — PIN, Set-Cookie verbatim, 401 BAD_PIN / 429 + Retry-After / 503 AUTH_UNAVAILABLE | ✅ | [RS][BB] |
+| 7 | `POST /api/logout` — revoke + cookie clear, always `{"ok":true}` | ✅ | [BB] |
+| 8 | `POST /api/pair/ticket` — authenticated-only mint in every mode, `expires_in:300` | ✅ | [RS][BB] |
+| 9 | `POST /api/pair` — sid check FIRST (SERVER_MISMATCH, ticket not consumed), single-use redeem, replay → PAIR_TICKET_INVALID | ✅ | [RS][BB] |
+| 10 | Pair payload v1 — `aegislan://pair?v=1&url=&t=&sid=`, 20-byte name truncation, 130-byte cap, legacy URL fallback | ✅ | [BB] |
+| 11 | `GET /api/list` — dirs-first + case-insensitive sort, 10000 cap + truncated flag, parent path | ✅ | [RS][BB] |
+| 12 | `GET /api/search` — BFS, depth 8, 8000 visited / 200 results caps | ✅ | [BB] |
+| 13 | `GET /api/file` — sendfile download, ETag `"<hex size>-<hex mtime>"`, If-None-Match (list/weak/*), If-Modified-Since precedence, If-Range | ✅ | [RS][BB] |
+| 14 | Range — valid → 206 + Content-Range; unsatisfiable → 416; garbage/multi-range → 200 full body | ✅ | [RS][BB] |
+| 15 | Content-Disposition — active-content always attachment, RFC 5987 filename* | ✅ | [BB] |
+| 16 | `GET /api/preview` — 256 KiB cap, textual-MIME gate (415 NOT_TEXT), NUL → 415 BINARY_FILE, sanitize_utf8 | ✅ | [BB] |
+| 17 | `PUT /api/file` — 411 without Content-Length, 413 over limit, staging + commit, 409 ALREADY_EXISTS, overwrite=1 replace, deadline + streaming errors, 201 (incl. the root `"//name"` path quirk) | ✅ | [RS][BB] |
+| 18 | `POST /api/mkdir` — 201 + created path | ✅ | [BB] |
+| 19 | `POST /api/rename` — no-replace, 409 on existing destination | ✅ | [BB] |
+| 20 | `DELETE /api/entry` — confirm=1 required, recursive two-phase delete | ✅ | [RS][BB] |
+| 21 | `GET /api/logs` — authenticated-or-open-rw gate, limit parsing (stoi semantics, ≤200), oldest-first ring order | ✅ | [BB] |
+| 22 | `GET /api/qr.svg` — authenticated → fresh pairing payload; anonymous → bare URL only; SVG format identical | ✅ | [BB] |
+| 23 | Static assets — all 21 embedded assets, byte-identical served bytes (same `server/web/` files + the embedder's trailing-newline rule), FNV-1a ETag + exact-match 304 | ✅ | [BB] (shell + fonts load) |
+| 24 | 404 handling — HTML 404 page for web paths, JSON for unknown API (`Unknown API endpoint`) | ✅ | [RS][BB] |
+| 25 | Method rules — per-endpoint 405 messages, OPTIONS/TRACE/CONNECT fall-through | ✅ | [BB] |
+
+### Cross-cutting behaviour
+
+| # | Behaviour | Implemented | Tested |
+|---|---|---|---|
+| 26 | Global pipeline order: Host gate (421 BAD_HOST) → global rate limit (300/400 bucket, 100/s) → CSRF gate (403) → route | ✅ | [RS][BB] |
+| 27 | CSRF: `X-AegisLAN: 1`, Origin-vs-Host, Sec-Fetch-Site | ✅ | [RS][BB] |
+| 28 | Security modes: balanced / read-only / locked / open-rw predicates (read/write auth matrix) | ✅ | [RS][BB] |
+| 29 | Token extraction: Bearer (case-insensitive, trimmed) before `aegislan_token` cookie | ✅ | [BB] |
+| 30 | Sessions: 64-hex tokens, SHA-256-keyed, 86400 s TTL, 64-session cap with earliest-expiry eviction, no sliding renewal | ✅ | [RS] |
+| 31 | PIN: 6-digit CSPRNG with rejection sampling; custom `--pin` 4..32 chars; lockout semantics incl. blocked-attempts-not-counted | ✅ | [RS] |
+| 32 | Tickets: 16 bytes → 22-char base64url, SHA-256(secret‖ticket) storage, 300 s TTL, max 4 live (oldest evicted), consume-before-session-issuance | ✅ | [RS] |
+| 33 | VFS confinement: dot-segment/backslash/control rejection, hidden + staging-prefix rules, symlink refusal in every op (open/list/upload/rename/delete incl. tree delete) | ✅ | [RS][BB] |
+| 34 | Upload staging sweep (stale > 60 s only) on a background thread after listen; census off the boot path (v2.2.2 frozen behaviour) | ✅ | [RS][BB] |
+| 35 | HTTP parser: 16 KiB head cap, 4096 request line, 48 headers, duplicate merge, conflicting Content-Length rejected, any Transfer-Encoding rejected, HTTP/1.0+1.1 only | ✅ | [RS] |
+| 36 | Response writing: header order, both CSP variants, default security headers, `Server: AegisLAN/2.2.3`, download deadline max(120 s, len/32 KiB/s) | ✅ | [BB] |
+| 37 | Stats counters (requests/bytes/uploads/downloads/errors/auth_failures/blocked) + audit ring (200 entries, sequential ids) feeding /api/logs | ✅ | [BB] |
+| 38 | Logger: human + JSON formats, padded level labels, ANSI colour palettes, sanitize caps | ✅ | manual diff vs C++ formats |
+| 39 | UDP discovery: port 53539, exact magic, 40/s token bucket, fixed response JSON | ✅ | code-parity (no automated probe in either suite) |
+| 40 | Terminal: banner, startup card, PIN print, pairing QR + 240 s reprint thread, quiet mode prints only the URL, JSON-logs mode | ✅ | manual run |
+| 41 | CLI: every flag from `--help` (port/host/threads/max-upload/allow-host/no-discovery/no-scan/show-hidden/pin/read-only/lock/open-rw/no-banner/no-qr/no-color/quiet/log-level/json-logs), exit 2 on parse error, `--version` | ✅ | [BB] (harness boots with flags) |
+| 42 | Graceful shutdown via signalfd; stop line with uptime/requests/bytes/uploads/errors | ✅ | [BB] (harness restarts the server) |
+| 43 | Fail-closed CSPRNG: startup self-test + AuthManager entropy latch + Router identity check; refusal exits 1 | ✅ | [RS] (seam test) |
+
+**Totals: 43 items — 43 implemented, 0 missing.** Test coverage:
+every item is covered by the Rust suite, the black-box harness, or both,
+except #38/#39/#40 which are verified by format-level parity review
+(the same coverage the C++ side has for them).
+
+## Known deltas (deliberate, documented)
+
+1. **QR mask selection** — the C++ encoder implements penalty rules
+   1/2/4 only; the `qrcode` crate implements the full standard rule
+   set. For some payloads the chosen mask (and thus the module matrix)
+   can differ from the C++ output. The encoded payload is identical and
+   both renderings scan identically; the SVG/terminal formats match.
+2. **Non-UTF-8 file names** — the C++ passes name bytes through
+   opaquely; the Rust port lossy-converts non-UTF-8 names for display
+   (the underlying file operations still address the real entries via
+   the directory walk in listings generated by the server itself).
+   Vaults with non-UTF-8 names are an edge the Android/web clients
+   cannot round-trip either.
+3. **Platform scope** — the port targets Linux (the benchmark
+   platform). The C++ Windows/macOS/NDK backends have no Rust
+   counterpart on this branch; `safe_vfs` here is the POSIX backend.
+4. API.md discrepancies resolved in the code's favour (same as C++):
+   preview cap 256 KiB (not 512), pair-payload cap 130 bytes (not 134),
+   /api/logs oldest-first (not newest-first), version 2.2.3.
+
+## Benchmark
+
+`BENCHMARK.md` (this directory) is produced by the `rust-benchmark`
+workflow: both servers built from source in one job on one runner,
+fixtures created there, full protocol with alternating order.
+See that file for the table, methods, and verdict.

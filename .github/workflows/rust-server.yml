@@ -1,0 +1,43 @@
+name: Rust server (branch)
+
+# Branch-only CI for the Rust port of the AegisLAN server (server-rs/).
+# This workflow exists solely on the `rust-server` branch: it triggers
+# only on that branch, and the main CI (.github/workflows/ci.yml) is
+# completely untouched by it.
+
+on:
+  push:
+    branches: [rust-server]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-server-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-server:
+    name: Rust server (build + test + integration)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release binary
+        working-directory: server-rs
+        run: cargo build --release
+
+      - name: Run Rust test suite
+        working-directory: server-rs
+        run: cargo test --release
+
+      - name: Integration probe (C++ black-box harness against the Rust binary)
+        run: AEGISLAN_BIN="$PWD/server-rs/target/release/aegislan" bash server/tests/integration.sh
+
+      - name: Binary size
+        run: ls -la server-rs/target/release/aegislan
