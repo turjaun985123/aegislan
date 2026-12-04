@@ -1,10 +1,11 @@
 # Migration v2.3.0 — the server becomes Rust
 
-**Status: PREPARED, NOT SHIPPED.** Everything below is implemented and
-CI-verified on the `v2.3.0-prep` branch — except the Windows target,
-which is a hard blocker (see "Blocker" below). `main` still ships the
-C++ server at v2.2.3 until the blocker is resolved; nothing was merged
-or tagged.
+**Status: SHIPPED as v2.3.0.** The Windows blocker described below
+was resolved by the Rust Windows backend (see "Windows backend"
+below); the full CI matrix is green on the `v2.3.0-prep` branch
+(head `b1d07d9`, run **47246221762** — all six jobs), `v2.3.0-prep`
+was merged to `main`, and the release was tagged `v2.3.0` with the
+same asset set as v2.2.3.
 
 ## What changes
 
@@ -34,50 +35,58 @@ or tagged.
   BSD `sendfile`, sigwait self-pipe, `S_IF*`/`ifa_dstaddr` spellings).
   Linux behaviour is byte-identical.
 
-## CI evidence (branch `v2.3.0-prep`, head `3ab1828`)
+## CI evidence (branch `v2.3.0-prep`)
 
-Run **47239199953** (final head) and run **47237904453** (first round):
+Early rounds — run **47239199953** (head `3ab1828`) and run
+**47237904453** (first round): Linux x86_64 ✅ (46 tests ok,
+`AegisLAN 2.3.0`, integration probe passed), Linux arm64 ✅
+(AArch64 ELF), macOS arm64 ✅ after two spelling fixes (Mach-O
+arm64), Android-NDK arm64 ✅ (AArch64 ELF, interpreter
+`/system/bin/linker64`, NEEDED only libdl/libc); Windows ❌ 176
+compile errors (the blocker below); Android app ❌ Maven Central
+HTTP 429 in both rounds (rate limit at Gradle configuration time,
+before any project code compiled — not a code failure).
 
-| Job | 47237904453 | 47239199953 |
-| --- | --- | --- |
-| Server (Rust, Linux x86_64) | ✅ | ✅ — 46 tests ok, `AegisLAN 2.3.0`, integration probe passed |
-| Server (Rust, Linux arm64) | ✅ | ✅ — AArch64 ELF, version 2.3.0 |
-| Server (Rust, macOS arm64) | ❌ two spelling classes (fixed in `3ab1828`) | ✅ — Mach-O 64-bit arm64, tests ok, version 2.3.0 |
-| Server (Rust, Android NDK arm64) | ✅ | ✅ — AArch64 ELF, interpreter `/system/bin/linker64`, NEEDED only libdl/libc |
-| Server (Rust, Windows x86_64) | ❌ 176 compile errors | ❌ (blocker — see below) |
-| Android (Kotlin/Compose) | ❌ Maven Central 429 | ❌ Maven Central 429 (see below) |
+Final round — run **47246221762** (head `b1d07d9`): **all six jobs
+✅**, including the Windows job (53 tests in the full suite, the 7
+Windows escape tests re-run in a dedicated step, PE32+ header proof,
+and the black-box integration probe — 60 checks — passed against
+the Windows exe) and the Android app job (the 429 had cleared; APK
+manifests read back from the job artifact: 2.3.0 / 1008·2008·3008,
+APK Signature Scheme v2 block present in all three).
 
-## Blocker — no Rust Windows backend
+## Windows backend (the former blocker)
 
-The Rust server cannot compile for Windows at all today: the CI job
-fails with **176 errors** (`could not compile aegislan-rs (lib) due to
-176 previous errors`). This is structural, not a handful of call
-sites: every module starts at `std::os::unix` (absent on Windows),
-and the VFS is built on the dirfd/`openat` chain (`openat`, `fstatat`,
-`unlinkat`, `renameat`, `readdir`/`fdopendir`), the socket layer on
-`poll` and raw fds, interface enumeration on `getifaddrs` — none of
-which exist in `libc` for the Windows target.
+The Rust port was Unix-only: the VFS is built on the dirfd/`openat`
+chain, the socket layer on `poll` and raw fds, interface
+enumeration on `getifaddrs` — none of which exist for the Windows
+target (176 compile errors). The backend that resolved it mirrors
+the archived C++ v2.2.0 port's invariants:
 
-Shipping v2.3.0 therefore needs a real Rust Windows backend first,
-mirroring what the C++ required in v2.2.0: a handle-relative VFS
-(NtCreateFile with `RootDirectory`, reparse-point refusal — the
-symlink **and junction** escape cases must be created-and-refused on
-the Windows runner, as the C++ suite proves), a Winsock socket seam,
-`GetAdaptersAddresses` enumeration, BCrypt CSPRNG (the `getrandom`
-crate covers this), and console-ctrl shutdown. That is a dedicated
-port effort, scoped like the C++ one was — it is not folded into this
-migration, and no C++ binary will be substituted for the Windows
-asset in the meantime.
-
-## Open verification item — Android app job
-
-The Android job failed in both rounds at Gradle *configuration* time:
-Maven Central returned **HTTP 429 (Too Many Requests)** for the
-Kotlin plugin POMs from the CI runner, before any project code
-compiled. The job's inputs changed only in version strings
-(versionName 2.3.0, versionCode 8, the Settings footer now reads
-"Rust server"). It needs one clean re-run once the rate limit clears;
-nothing in the failure implicates the migration changes.
+- `server-rs/src/plat.rs` — the platform seam (the counterpart of
+  `legacy-cpp/src/plat_compat.hpp`): unified handle word, WSAPoll,
+  a loopback-socket-pair wake channel, ReadFile+send streaming in
+  place of sendfile, ReadFile+OVERLAPPED in place of pread, the
+  WSA→errno mapping, and a `SetConsoleCtrlHandler` that signals the
+  wake channel (the signalfd counterpart).
+- `server-rs/src/vfs/backend_win.rs` — the NT VFS: every component
+  opened with NtCreateFile relative to the parent directory HANDLE
+  with FILE_OPEN_REPARSE_POINT, the opened handle's reparse tag
+  checked before use, enumeration via NtQueryDirectoryFile,
+  handle-relative rename/delete. `backend_unix.rs` keeps the POSIX
+  implementation byte-identical; shared validation/MIME/census
+  stays in `vfs.rs`.
+- `netutil.rs` — GetAdaptersAddresses enumeration; CSPRNG is
+  BCryptGenRandom via the `getrandom` crate, fail-closed as
+  everywhere.
+- Confinement evidence, on the Windows runner:
+  `tests/vfs_windows_tests.rs` ports the C++ Windows cases — file
+  symlink, directory symlink, junction (including as an
+  intermediate component), delete-tree-with-junction refused
+  atomically, upload onto a symlink target, Bengali/Unicode
+  filename round-trip — all created for real (creation
+  hard-asserted) and refused. The black-box integration probe also
+  runs against the Windows binary in the same job.
 
 ## How to build the Rust server
 
