@@ -50,16 +50,15 @@ fn outside_dir(tag: &str) -> PathBuf {
 }
 
 /// Create a directory junction with mklink /J (no privilege needed),
-/// exactly like the C++ test. Hard-asserts success.
+/// exactly like the C++ test. Hard-asserts success. Paths are passed
+/// in pure backslash form: mklink is a cmd.exe builtin whose own
+/// argument parser treats `/` as a switch prefix, so a link path
+/// built with `join("tree/j")` (mixed separators) is misparsed.
 fn make_junction(link: &Path, target: &Path) {
+    let link_s = link.to_string_lossy().replace('/', "\\");
+    let target_s = target.to_string_lossy().replace('/', "\\");
     let status = Command::new("cmd")
-        .args([
-            "/c",
-            "mklink",
-            "/J",
-            &link.to_string_lossy(),
-            &target.to_string_lossy(),
-        ])
+        .args(["/c", "mklink", "/J", &link_s, &target_s])
         .status()
         .expect("mklink must run");
     assert!(status.success(), "mklink /J failed for {link:?}");
