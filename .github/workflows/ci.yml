@@ -62,8 +62,76 @@ jobs:
             dist/aegislan-linux-x86_64.sha256
           if-no-files-found: error
 
+  server-android-lib:
+    name: Server (Rust, Android .so for in-app hosting)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Android NDK r27
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(command -v sdkmanager || echo "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager")"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "ndk;27.0.12077973"
+          echo "NDK_HOME=$SDK_ROOT/ndk/27.0.12077973" >> "$GITHUB_ENV"
+
+      - name: Install Rust toolchain (Android targets)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, armv7-linux-androideabi
+
+      - name: Build cdylib for arm64-v8a + armeabi-v7a (API 26)
+        working-directory: server-rs
+        run: |
+          LLVM="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$LLVM/aarch64-linux-android26-clang"
+          export CC_aarch64_linux_android="$LLVM/aarch64-linux-android26-clang"
+          export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$LLVM/armv7a-linux-androideabi26-clang"
+          export CC_armv7_linux_androideabi="$LLVM/armv7a-linux-androideabi26-clang"
+          cargo build --release --lib --target aarch64-linux-android
+          cargo build --release --lib --target armv7-linux-androideabi
+
+      - name: Stage .so files into the app's jniLibs (renamed for loadLibrary)
+        run: |
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a android/app/src/main/jniLibs/armeabi-v7a
+          cp server-rs/target/aarch64-linux-android/release/libaegislan_rs.so \
+             android/app/src/main/jniLibs/arm64-v8a/libaegislan_server.so
+          cp server-rs/target/armv7-linux-androideabi/release/libaegislan_rs.so \
+             android/app/src/main/jniLibs/armeabi-v7a/libaegislan_server.so
+          file android/app/src/main/jniLibs/arm64-v8a/libaegislan_server.so \
+               android/app/src/main/jniLibs/armeabi-v7a/libaegislan_server.so
+
+      - name: Verify ELF class/machine + exported JNI and C-ABI symbols
+        run: |
+          LLVM="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          check() {
+            so="$1"; want_machine="$2"
+            machine="$("$LLVM/llvm-readelf" -h "$so" | grep -oE 'Machine:.*' | head -1)"
+            echo "$so -> $machine"
+            grep -q "$want_machine" <<<"$machine" || { echo "::error::$so has wrong ELF machine (want $want_machine)" >&2; exit 1; }
+            for sym in Java_com_aegislan_app_hosting_NativeServer_nativeStart \
+                       Java_com_aegislan_app_hosting_NativeServer_nativeStatus \
+                       Java_com_aegislan_app_hosting_NativeServer_nativePairPayload \
+                       Java_com_aegislan_app_hosting_NativeServer_nativeStop \
+                       aegis_start aegis_status aegis_pair_payload aegis_stop aegis_free_string; do
+              "$LLVM/llvm-nm" -D "$so" | grep -q " T $sym\$" || { echo "::error::$so is missing exported symbol $sym" >&2; exit 1; }
+            done
+            echo "$so: all hosting symbols present"
+          }
+          check android/app/src/main/jniLibs/arm64-v8a/libaegislan_server.so "AArch64"
+          check android/app/src/main/jniLibs/armeabi-v7a/libaegislan_server.so "ARM"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aegislan-android-jnilibs
+          path: android/app/src/main/jniLibs
+          if-no-files-found: error
+
   android:
     name: Android (Kotlin/Compose)
+    needs: server-android-lib
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -73,6 +141,12 @@ jobs:
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Fetch the hosting .so files built by the server-android-lib job
+        uses: actions/download-artifact@v4
+        with:
+          name: aegislan-android-jnilibs
+          path: android/app/src/main/jniLibs
 
       - uses: actions/setup-java@v4
         with:
@@ -136,6 +210,44 @@ jobs:
             echo "packaged debug APK as universal (no signing secrets configured)"
           fi
           ( cd dist && sha256sum aegislan-android-*.apk > android-apks.sha256 && cat android-apks.sha256 )
+
+      - name: Verify hosting .so inside each staged APK (right ABI per split)
+        run: |
+          python3 - <<'PY'
+          import struct, sys, zipfile
+
+          # ELF e_machine values: 183 = AArch64, 40 = ARM.
+          EXPECT = {
+              "dist/aegislan-android-arm64-v8a.apk": {"arm64-v8a": 183},
+              "dist/aegislan-android-armeabi-v7a.apk": {"armeabi-v7a": 40},
+              "dist/aegislan-android-universal.apk": {"arm64-v8a": 183, "armeabi-v7a": 40},
+          }
+          failed = False
+          for apk, abis in EXPECT.items():
+              try:
+                  zf = zipfile.ZipFile(apk)
+              except FileNotFoundError:
+                  print(f"skip (not staged): {apk}")
+                  continue
+              for abi, machine in abis.items():
+                  entry = f"lib/{abi}/libaegislan_server.so"
+                  if entry not in zf.namelist():
+                      print(f"::error::{apk} is missing {entry}")
+                      failed = True
+                      continue
+                  data = zf.read(entry)
+                  if data[:4] != b"\x7fELF":
+                      print(f"::error::{entry} in {apk} is not an ELF file")
+                      failed = True
+                      continue
+                  (found,) = struct.unpack_from("<H", data, 18)
+                  if found != machine:
+                      print(f"::error::{entry} in {apk} has ELF machine {found}, want {machine} ({abi})")
+                      failed = True
+                      continue
+                  print(f"ok: {apk} contains {entry} (ELF machine {found}, {len(data)} bytes)")
+          sys.exit(1 if failed else 0)
+          PY
 
       - name: Verify staged APK signatures
         if: hashFiles('android/app/build/outputs/apk/release/app-arm64-v8a-release.apk') != ''
@@ -422,13 +534,17 @@ jobs:
             | Run the server itself on an Android phone (Termux / adb shell) | `aegislan-android-server-arm64.tar.gz` |
 
             All APKs are signed with the same release key as v2.0.0 and update it in place.
-            New in v2.3.0: the server is now written in Rust (it was C++ up to
-            v2.2.3). The protocol, the Android app and the web UI are unchanged —
-            same pairing, same PIN behaviour, same API. The C++ server is
-            archived in the repository under `legacy-cpp/` (branch `cpp-final`
-            and tag `v2.2.3` keep its last release state). The Rust port was
-            verified at full parity (43/43) against the C++ server and
-            benchmarked even with it — see `server-rs/BENCHMARK.md`.
+            New in v2.4.0: the Android app can now HOST a vault itself — the
+            same Rust server runs inside the APK (no Termux needed). Pick a
+            folder in the new Host screen, start hosting, and other devices
+            connect with the same PIN/QR pairing as a desktop server; the
+            hosted server also serves the web UI to browsers. Note: on
+            Android 11+ most picked folders cannot be opened directly by
+            apps (scoped storage), so the built-in app vault folder is
+            offered as the always-works choice — the Host screen explains
+            this in place. New in v2.3.0: the server is written in Rust
+            (it was C++ up to v2.2.3); the C++ server is archived under
+            `legacy-cpp/` (branch `cpp-final`, tag `v2.2.3`).
           files: |
             release/aegislan-linux/aegislan-linux-x86_64.tar.gz
             release/aegislan-linux/aegislan-linux-x86_64.sha256

@@ -6,7 +6,11 @@ pub mod assets;
 pub mod auth;
 pub mod config;
 pub mod discovery;
+pub mod ffi;
+pub mod host;
 pub mod http;
+#[cfg(target_os = "android")]
+pub mod jni_api;
 pub mod logger;
 pub mod netutil;
 pub mod plat;

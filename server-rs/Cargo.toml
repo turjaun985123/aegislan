@@ -1,9 +1,16 @@
 [package]
 name = "aegislan-rs"
-version = "2.3.0"
+version = "2.4.0"
 edition = "2021"
 license = "MIT"
 description = "AegisLAN server — Rust implementation (the main server since v2.3.0; C++ original archived under legacy-cpp/)"
+
+# rlib: the binary + test suite. cdylib: the Android app loads this
+# crate as libaegislan_server.so for the in-app hosting feature
+# (v2.4.0) — the JNI bridge lives in src/jni_api.rs, the plain C ABI
+# in src/ffi.rs.
+[lib]
+crate-type = ["rlib", "cdylib"]
 
 [[bin]]
 name = "aegislan"
@@ -14,6 +21,11 @@ getrandom = "0.3"
 sha2 = "0.10"
 libc = "0.2"
 qrcode = "0.14"
+
+# JNI bridge for the Android hosting feature (compiled only for
+# Android targets; the desktop/Termux binaries never see it).
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
 
 # Windows-only FFI surface (Winsock2, IP Helper, console, Win32 file
 # calls). The NT handle-relative VFS layer is hand-declared in
