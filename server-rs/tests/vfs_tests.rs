@@ -315,9 +315,13 @@ fn sweep_removes_only_stale_staging() {
     let root = temp_vault("sweep");
     let stale = root.join(".aegislan_tmp_deadbeef");
     fs::write(&stale, b"old").unwrap();
-    // Backdate the stale file by 1 hour.
+    // Backdate the stale file by 1 hour. (Write access is required:
+    // Windows refuses set_modified on a read-only handle.)
     let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-    let f = fs::File::open(&stale).unwrap();
+    let f = fs::OpenOptions::new()
+        .write(true)
+        .open(&stale)
+        .unwrap();
     f.set_modified(past).unwrap();
     drop(f);
     let fresh = root.join(".aegislan_tmp_fresh");
