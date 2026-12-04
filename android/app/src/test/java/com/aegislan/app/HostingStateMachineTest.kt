@@ -1,6 +1,9 @@
 package com.aegislan.app
 
 import com.aegislan.app.hosting.HostStatusParser
+import com.aegislan.app.hosting.HostingAccessAction
+import com.aegislan.app.hosting.HostingAccessFlow
+import com.aegislan.app.hosting.HostingAccessReturn
 import com.aegislan.app.hosting.HostingState
 import com.aegislan.app.hosting.HostingStateMachine
 import com.aegislan.app.hosting.NativeStatus
@@ -116,7 +119,7 @@ class HostingStateMachineTest {
     @Test
     fun parserReadsTheRustStatusShape() {
         val json = """{"state":"hosting","url":"http://192.168.0.105:8080","port":8080,""" +
-            """"pin":"483920","root_name":"My \"Vault\"","root_path":"/storage/emulated/0/Download","version":"2.4.0"}"""
+            """"pin":"483920","root_name":"My \"Vault\"","root_path":"/storage/emulated/0/Download","version":"2.4.1"}"""
         val parsed = HostStatusParser.parse(json)
         assertEquals("hosting", parsed?.state)
         assertEquals("http://192.168.0.105:8080", parsed?.url)
@@ -169,5 +172,103 @@ class HostingStateMachineTest {
     @Test
     fun unknownNativeErrorsPassThroughVerbatim() {
         assertEquals("something odd happened", friendlyStartError("something odd happened", 8080))
+    }
+
+    // --- All-files-access gate (v2.4.1) ------------------------------------
+
+    @Test
+    fun appVaultFolderNeverNeedsAllFilesAccess() {
+        assertEquals(
+            HostingAccessAction.PROCEED,
+            HostingAccessFlow.onStartTapped(35, granted = false, isAppVault = true, askedThisVisit = false),
+        )
+        assertEquals(
+            HostingAccessAction.PROCEED,
+            HostingAccessFlow.onStartTapped(35, granted = false, isAppVault = true, askedThisVisit = true),
+        )
+    }
+
+    @Test
+    fun pickedFolderBeforeApi30NeedsNoAccess() {
+        assertEquals(
+            HostingAccessAction.PROCEED,
+            HostingAccessFlow.onStartTapped(29, granted = false, isAppVault = false, askedThisVisit = false),
+        )
+    }
+
+    @Test
+    fun grantedAccessProceedsWithAPickedFolder() {
+        assertEquals(
+            HostingAccessAction.PROCEED,
+            HostingAccessFlow.onStartTapped(34, granted = true, isAppVault = false, askedThisVisit = false),
+        )
+    }
+
+    @Test
+    fun firstStartWithoutAccessShowsTheExplanation() {
+        assertEquals(
+            HostingAccessAction.SHOW_EXPLANATION,
+            HostingAccessFlow.onStartTapped(34, granted = false, isAppVault = false, askedThisVisit = false),
+        )
+    }
+
+    @Test
+    fun secondStartWithoutAccessFallsBackInsteadOfNagging() {
+        assertEquals(
+            HostingAccessAction.USE_APP_VAULT,
+            HostingAccessFlow.onStartTapped(34, granted = false, isAppVault = false, askedThisVisit = true),
+        )
+    }
+
+    @Test
+    fun pickPromptsOnlyWhenTheGateApplies() {
+        assertTrue(HostingAccessFlow.shouldPromptOnPick(34, granted = false, isAppVault = false))
+        assertTrue(!HostingAccessFlow.shouldPromptOnPick(34, granted = true, isAppVault = false))
+        assertTrue(!HostingAccessFlow.shouldPromptOnPick(34, granted = false, isAppVault = true))
+        assertTrue(!HostingAccessFlow.shouldPromptOnPick(29, granted = false, isAppVault = false))
+    }
+
+    @Test
+    fun returnFromSettingsStartsAPendingStartWhenGranted() {
+        assertEquals(
+            HostingAccessReturn.START_NOW,
+            HostingAccessFlow.onReturnedFromSettings(granted = true, askInFlight = true, startWasPending = true),
+        )
+    }
+
+    @Test
+    fun returnFromSettingsJustDismissesWhenNothingIsPending() {
+        assertEquals(
+            HostingAccessReturn.DISMISS_CARD,
+            HostingAccessFlow.onReturnedFromSettings(granted = true, askInFlight = true, startWasPending = false),
+        )
+        assertEquals(
+            HostingAccessReturn.DISMISS_CARD,
+            HostingAccessFlow.onReturnedFromSettings(granted = true, askInFlight = false, startWasPending = false),
+        )
+    }
+
+    @Test
+    fun declinedReturnWithAPendingStartFallsBackAndStarts() {
+        assertEquals(
+            HostingAccessReturn.FALL_BACK_AND_START,
+            HostingAccessFlow.onReturnedFromSettings(granted = false, askInFlight = true, startWasPending = true),
+        )
+    }
+
+    @Test
+    fun declinedReturnWithoutAPendingStartOnlyFallsBack() {
+        assertEquals(
+            HostingAccessReturn.FALL_BACK_ONLY,
+            HostingAccessFlow.onReturnedFromSettings(granted = false, askInFlight = true, startWasPending = false),
+        )
+    }
+
+    @Test
+    fun returnFromThePersistentRowChangesNothingWhenDeclined() {
+        assertEquals(
+            HostingAccessReturn.NONE,
+            HostingAccessFlow.onReturnedFromSettings(granted = false, askInFlight = false, startWasPending = false),
+        )
     }
 }

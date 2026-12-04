@@ -1,6 +1,6 @@
 [package]
 name = "aegislan-rs"
-version = "2.4.0"
+version = "2.4.1"
 edition = "2021"
 license = "MIT"
 description = "AegisLAN server — Rust implementation (the main server since v2.3.0; C++ original archived under legacy-cpp/)"

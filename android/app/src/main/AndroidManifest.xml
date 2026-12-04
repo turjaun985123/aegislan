@@ -17,6 +17,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- All-files access for hosting (v2.4.1, the user's explicit
+         decision of 2026-12-04): on Android 11+ the in-process server
+         can open a user-picked shared folder by path only when the
+         user has granted all-files access. It is asked for only from
+         the Host flow — never at first launch — and the server stays
+         confined to the one picked folder by safe_vfs either way. -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <!-- Legacy public-Downloads writes for the Download/AegisLan folder on
          API 26-28 only; API 29+ uses MediaStore and never needs this. -->
     <uses-permission

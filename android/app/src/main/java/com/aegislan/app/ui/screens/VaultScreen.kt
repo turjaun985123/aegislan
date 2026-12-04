@@ -1,5 +1,10 @@
 package com.aegislan.app.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -100,6 +105,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -114,6 +120,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -2302,6 +2311,10 @@ private fun LogRow(entry: LogEntry) {
     }
 }
 
+/** All-files access state; below API 30 there is no gate, so it counts as granted. */
+private fun isAllFilesAccessGranted(): Boolean =
+    Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
+
 @Composable
 private fun SettingsTab(
     state: AppUiState,
@@ -2314,6 +2327,21 @@ private fun SettingsTab(
     onOpenHost: () -> Unit = {},
 ) {
     val info = state.info
+    // Hosting storage access (v2.4.1): the persistent grant row in
+    // the Hosting card below. The grant is flipped in system
+    // settings, outside this app, so the state refreshes on resume.
+    val settingsContext = LocalContext.current
+    var hostAccessGranted by remember { mutableStateOf(isAllFilesAccessGranted()) }
+    val settingsLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(settingsLifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hostAccessGranted = isAllFilesAccessGranted()
+            }
+        }
+        settingsLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { settingsLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     Column(
         Modifier
             .fillMaxSize()
@@ -2483,6 +2511,52 @@ private fun SettingsTab(
                 Spacer(Modifier.width(7.dp))
                 Text("Host a vault from this phone")
             }
+            if (Build.VERSION.SDK_INT >= 30) {
+                Spacer(Modifier.height(13.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Hosting storage access",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            if (hostAccessGranted) {
+                                "Granted — a folder you pick from shared storage can be hosted."
+                            } else {
+                                "Not granted — hosting a picked folder on Android 11+ needs " +
+                                    "all-files access. The app vault folder works without it."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (!hostAccessGranted) {
+                        Spacer(Modifier.width(10.dp))
+                        TextButton(
+                            onClick = {
+                                try {
+                                    settingsContext.startActivity(
+                                        Intent(
+                                            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                            Uri.parse("package:${settingsContext.packageName}"),
+                                        ),
+                                    )
+                                } catch (t: Throwable) {
+                                    try {
+                                        settingsContext.startActivity(
+                                            Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+                                        )
+                                    } catch (t2: Throwable) {
+                                        // No settings page on this device.
+                                    }
+                                }
+                            },
+                        ) {
+                            Text("Grant")
+                        }
+                    }
+                }
+            }
         }
 
         Spacer(Modifier.height(14.dp))
@@ -2518,7 +2592,7 @@ private fun SettingsTab(
         }
         Spacer(Modifier.height(16.dp))
         Text(
-            "AegisLAN 2.4.0 · Rust server · Jetpack Compose client",
+            "AegisLAN 2.4.1 · Rust server · Jetpack Compose client",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.fillMaxWidth(),

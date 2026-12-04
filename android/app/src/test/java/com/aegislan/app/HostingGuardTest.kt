@@ -46,13 +46,32 @@ class HostingGuardTest {
     }
 
     @Test
-    fun manifestDoesNotRequestAllFilesAccess() {
-        // MANAGE_EXTERNAL_STORAGE was explicitly NOT shipped with
-        // this feature (scoped-storage limits are surfaced in the UI
-        // instead). If this assertion ever fails, the change needs
-        // the user's explicit say-so, not a quiet manifest edit.
+    fun manifestDeclaresAllFilesAccessForHosting() {
+        // v2.4.0 shipped WITHOUT MANAGE_EXTERNAL_STORAGE and a guard
+        // pinned its absence; the user then explicitly approved it
+        // (2026-12-04) as the only route to hosting picked shared
+        // folders on Android 11+. This guard now pins its PRESENCE,
+        // so the permission cannot silently vanish — or be joined by
+        // a second storage permission nobody approved.
         val manifest = read("src/main/AndroidManifest.xml")
-        assertFalse(manifest.contains("MANAGE_EXTERNAL_STORAGE"))
+        assertTrue(manifest.contains("android.permission.MANAGE_EXTERNAL_STORAGE"))
+    }
+
+    @Test
+    fun allFilesAccessIsAskedOnlyFromTheHostingPath() {
+        // The ask lives in the Host flow (HostScreen) and the
+        // Settings hosting card — never at first launch and never in
+        // the client flow.
+        val hostScreen = read("src/main/java/com/aegislan/app/ui/screens/HostScreen.kt")
+        assertTrue(hostScreen.contains("ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION"))
+        assertTrue(hostScreen.contains("isExternalStorageManager"))
+        assertTrue(hostScreen.contains("HostingAccessFlow"))
+        val vaultScreen = read("src/main/java/com/aegislan/app/ui/screens/VaultScreen.kt")
+        assertTrue(vaultScreen.contains("Hosting storage access"))
+        val mainActivity = read("src/main/java/com/aegislan/app/MainActivity.kt")
+        assertFalse(mainActivity.contains("MANAGE_APP_ALL_FILES_ACCESS"))
+        val connectScreen = read("src/main/java/com/aegislan/app/ui/screens/ConnectScreen.kt")
+        assertFalse(connectScreen.contains("MANAGE_APP_ALL_FILES_ACCESS"))
     }
 
     @Test

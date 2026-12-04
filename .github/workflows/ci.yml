@@ -534,6 +534,11 @@ jobs:
             | Run the server itself on an Android phone (Termux / adb shell) | `aegislan-android-server-arm64.tar.gz` |
 
             All APKs are signed with the same release key as v2.0.0 and update it in place.
+            New in v2.4.1: hosting a folder you pick from shared storage
+            (such as Download) now works on Android 11+ — the Host screen
+            asks you to grant "All files access" in system settings,
+            only for hosting and only for the folder you choose; the
+            server stays confined to that one folder either way.
             New in v2.4.0: the Android app can now HOST a vault itself — the
             same Rust server runs inside the APK (no Termux needed). Pick a
             folder in the new Host screen, start hosting, and other devices

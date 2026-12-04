@@ -119,7 +119,8 @@ fun friendlyStartError(raw: String?, port: Int): String {
                 "Stop it, then try again."
         "permission denied" in lower || "permission" in lower && "denied" in lower ->
             "Android refused access to that folder, so the server cannot host it. " +
-                "The app vault folder always works."
+                "Grant hosting storage access on the Host screen, or use the " +
+                "app vault folder — it always works."
         "not a directory" in lower || "expected directory" in lower ->
             "That location is not a folder the server can host."
         "inaccessible" in lower || "not found" in lower ->
@@ -128,6 +129,85 @@ fun friendlyStartError(raw: String?, port: Int): String {
             "Secure random numbers are unavailable on this device, so the server refused to start."
         "not included in this build" in lower -> text
         else -> text
+    }
+}
+
+/** What tapping Start should do about the all-files-access gate (v2.4.1). */
+enum class HostingAccessAction {
+    /** Start hosting with the selected folder. */
+    PROCEED,
+
+    /** Show the explanation card — the one ask allowed this Host visit. */
+    SHOW_EXPLANATION,
+
+    /** Already explained once this visit: fall back to the app vault folder. */
+    USE_APP_VAULT,
+}
+
+/** What returning from the system all-files-access settings page should do (v2.4.1). */
+enum class HostingAccessReturn {
+    /** Access granted and a start was waiting on it: start now. */
+    START_NOW,
+
+    /** Access granted, nothing pending: just close the explanation card. */
+    DISMISS_CARD,
+
+    /** Declined with a start pending: host the app vault folder instead. */
+    FALL_BACK_AND_START,
+
+    /** Declined, nothing pending: select the app vault folder, with the note. */
+    FALL_BACK_ONLY,
+
+    /** Not an ask flow (came from the persistent row): only refresh the status. */
+    NONE,
+}
+
+/**
+ * The all-files-access gate for hosting (v2.4.1, the user's explicit
+ * decision of 2026-12-04). Since Android 11 the in-process server can
+ * open a user-picked shared folder by path only when the user has
+ * granted the app all-files access (`MANAGE_EXTERNAL_STORAGE`,
+ * `Environment.isExternalStorageManager()`). The gate is asked in
+ * context — when a shared folder is picked or Start is tapped with
+ * one selected — and at most once per Host visit: after one
+ * explanation, a further Start (or a declined settings trip) falls
+ * back to the app vault folder instead of nagging. Pure decisions —
+ * the Host screen feeds it the live SDK level and grant state and
+ * acts on the result; `HostingStateMachineTest` pins every branch.
+ */
+object HostingAccessFlow {
+    /** All-files access exists as a gate from Android 11 (API 30). */
+    const val MIN_SDK = 30
+
+    /** True when the selected folder is subject to the gate at [sdkInt]. */
+    fun gateApplies(sdkInt: Int, isAppVault: Boolean): Boolean =
+        sdkInt >= MIN_SDK && !isAppVault
+
+    /** A folder pick should raise the explanation card when the gate applies and access is missing. */
+    fun shouldPromptOnPick(sdkInt: Int, granted: Boolean, isAppVault: Boolean): Boolean =
+        gateApplies(sdkInt, isAppVault) && !granted
+
+    fun onStartTapped(
+        sdkInt: Int,
+        granted: Boolean,
+        isAppVault: Boolean,
+        askedThisVisit: Boolean,
+    ): HostingAccessAction = when {
+        !gateApplies(sdkInt, isAppVault) || granted -> HostingAccessAction.PROCEED
+        askedThisVisit -> HostingAccessAction.USE_APP_VAULT
+        else -> HostingAccessAction.SHOW_EXPLANATION
+    }
+
+    fun onReturnedFromSettings(
+        granted: Boolean,
+        askInFlight: Boolean,
+        startWasPending: Boolean,
+    ): HostingAccessReturn = when {
+        granted && startWasPending -> HostingAccessReturn.START_NOW
+        granted -> HostingAccessReturn.DISMISS_CARD
+        !askInFlight -> HostingAccessReturn.NONE
+        startWasPending -> HostingAccessReturn.FALL_BACK_AND_START
+        else -> HostingAccessReturn.FALL_BACK_ONLY
     }
 }
 

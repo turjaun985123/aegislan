@@ -1,11 +1,13 @@
 package com.aegislan.app.ui.screens
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -29,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
@@ -41,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,9 +58,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aegislan.app.hosting.HostFolderChoice
 import com.aegislan.app.hosting.HostFolderResolver
+import com.aegislan.app.hosting.HostingAccessAction
+import com.aegislan.app.hosting.HostingAccessFlow
+import com.aegislan.app.hosting.HostingAccessReturn
 import com.aegislan.app.hosting.HostingManager
 import com.aegislan.app.hosting.HostingState
 import com.aegislan.app.ui.components.AuroraBackdrop
@@ -79,6 +89,13 @@ import kotlinx.coroutines.delay
  * and every text role comes from the theme (nothing renders black
  * in dark mode). The QR code itself sits on a white card — a code
  * is an image, and scanners need the contrast.
+ *
+ * v2.4.1 adds the all-files-access gate: on Android 11+ a picked
+ * shared folder can only be served after the user grants all-files
+ * access in system settings. The ask happens here, in context, at
+ * most once per visit ([HostingAccessFlow] holds the rules);
+ * declining falls back to the app vault folder, and a persistent
+ * "Hosting storage access" row offers the grant later.
  */
 @Composable
 fun HostScreen(onBack: () -> Unit) {
@@ -86,6 +103,16 @@ fun HostScreen(onBack: () -> Unit) {
     val state by HostingManager.state.collectAsStateWithLifecycle()
     val folder by HostingManager.folder.collectAsStateWithLifecycle()
     var pickError by remember { mutableStateOf<String?>(null) }
+
+    // All-files-access gate (v2.4.1): HostingAccessFlow holds the
+    // rules; this screen holds the per-visit state. "Per visit" is
+    // literal — leaving and re-entering the screen resets the ask.
+    var accessGranted by remember { mutableStateOf(hasAllFilesAccess()) }
+    var accessAsked by remember { mutableStateOf(false) }
+    var showAccessCard by remember { mutableStateOf(false) }
+    var pendingStart by remember { mutableStateOf(false) }
+    var accessAskInFlight by remember { mutableStateOf(false) }
+    var accessNote by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         HostingManager.init(context)
@@ -107,6 +134,24 @@ fun HostScreen(onBack: () -> Unit) {
                 HostingManager.refreshPairPayload()
             }
         }
+    }
+    // Keep the displayed grant state honest when returning to this
+    // screen (e.g. access granted from the Settings tab's hosting
+    // card, or revoked in system settings while away).
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                accessGranted = hasAllFilesAccess()
+                if (accessGranted) {
+                    showAccessCard = false
+                    pendingStart = false
+                    accessAskInFlight = false
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val folderPicker = rememberLauncherForActivityResult(
@@ -136,6 +181,7 @@ fun HostScreen(onBack: () -> Unit) {
         }
         if (documentId != null && resolved != null) {
             pickError = null
+            accessNote = null
             HostingManager.setFolder(
                 context,
                 HostFolderChoice(
@@ -144,6 +190,18 @@ fun HostScreen(onBack: () -> Unit) {
                     isAppVault = false,
                 ),
             )
+            // Picking a shared folder is one of the two moments the
+            // access gate is allowed to speak (v2.4.1).
+            accessGranted = hasAllFilesAccess()
+            if (HostingAccessFlow.shouldPromptOnPick(
+                    Build.VERSION.SDK_INT,
+                    accessGranted,
+                    isAppVault = false,
+                )
+            ) {
+                accessAsked = true
+                showAccessCard = true
+            }
         } else {
             pickError = "That location has no folder path the server can host. " +
                 "The app vault folder always works."
@@ -153,7 +211,9 @@ fun HostScreen(onBack: () -> Unit) {
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { }
-    fun startHosting() {
+
+    /** The v2.4.0 start path: notification permission in context, then the service. */
+    fun doStartHosting() {
         pickError = null
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
@@ -162,6 +222,89 @@ fun HostScreen(onBack: () -> Unit) {
             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         HostingManager.start(context)
+    }
+
+    /** Declined (or never granted): host the app vault folder instead, and say so. */
+    fun applyAccessFallback(startAfter: Boolean) {
+        showAccessCard = false
+        pendingStart = false
+        accessAskInFlight = false
+        HostingManager.setFolder(
+            context,
+            HostFolderChoice.appVault(HostingManager.appVaultPath(context)),
+        )
+        accessNote = "Storage access wasn't granted, so hosting uses the app vault " +
+            "folder instead. You can grant it any time from “Hosting storage " +
+            "access” below."
+        if (startAfter) doStartHosting()
+    }
+
+    val accessSettingsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        val granted = hasAllFilesAccess()
+        accessGranted = granted
+        when (HostingAccessFlow.onReturnedFromSettings(granted, accessAskInFlight, pendingStart)) {
+            HostingAccessReturn.START_NOW -> {
+                showAccessCard = false
+                pendingStart = false
+                accessAskInFlight = false
+                doStartHosting()
+            }
+            HostingAccessReturn.DISMISS_CARD -> {
+                showAccessCard = false
+                pendingStart = false
+                accessAskInFlight = false
+            }
+            HostingAccessReturn.FALL_BACK_AND_START -> applyAccessFallback(startAfter = true)
+            HostingAccessReturn.FALL_BACK_ONLY -> applyAccessFallback(startAfter = false)
+            HostingAccessReturn.NONE -> accessAskInFlight = false
+        }
+    }
+
+    /** Open the system all-files-access page for this app (generic page as fallback). */
+    fun launchAccessSettings(fromCard: Boolean) {
+        accessAskInFlight = fromCard
+        try {
+            accessSettingsLauncher.launch(
+                Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:${context.packageName}"),
+                ),
+            )
+        } catch (t: Throwable) {
+            try {
+                accessSettingsLauncher.launch(
+                    Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+                )
+            } catch (t2: Throwable) {
+                // No settings page on this device — the explanation
+                // card's other button (app vault folder) is the way on.
+            }
+        }
+    }
+
+    /** Start button: the all-files-access gate decides first (v2.4.1). */
+    fun startHosting() {
+        pickError = null
+        accessNote = null
+        accessGranted = hasAllFilesAccess()
+        when (
+            HostingAccessFlow.onStartTapped(
+                Build.VERSION.SDK_INT,
+                accessGranted,
+                folder?.isAppVault ?: true,
+                accessAsked,
+            )
+        ) {
+            HostingAccessAction.PROCEED -> doStartHosting()
+            HostingAccessAction.SHOW_EXPLANATION -> {
+                accessAsked = true
+                showAccessCard = true
+                pendingStart = true
+            }
+            HostingAccessAction.USE_APP_VAULT -> applyAccessFallback(startAfter = true)
+        }
     }
 
     val hosting = state is HostingState.Hosting
@@ -247,6 +390,9 @@ fun HostScreen(onBack: () -> Unit) {
                             TextButton(
                                 onClick = {
                                     pickError = null
+                                    accessNote = null
+                                    showAccessCard = false
+                                    pendingStart = false
                                     HostingManager.setFolder(
                                         context,
                                         HostFolderChoice.appVault(
@@ -263,6 +409,59 @@ fun HostScreen(onBack: () -> Unit) {
                 }
 
                 Spacer(Modifier.height(14.dp))
+
+                if (showAccessCard && !busy) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Rounded.Info,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    "Storage access needed",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "Android 11 and later lets AegisLAN serve a folder from " +
+                                    "shared storage — the one you picked — only after you " +
+                                    "switch on “All files access” for the app in system " +
+                                    "settings. It is used only to host the folder you " +
+                                    "choose here; the server still cannot reach anything " +
+                                    "outside that folder, and nothing leaves your network.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Button(
+                                    onClick = { launchAccessSettings(fromCard = true) },
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Text("Grant storage access")
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                TextButton(
+                                    onClick = { applyAccessFallback(startAfter = false) },
+                                ) {
+                                    Text("Use app vault folder")
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                }
 
                 val errorText = (state as? HostingState.Error)?.message ?: pickError
                 if (errorText != null && !hosting) {
@@ -285,6 +484,34 @@ fun HostScreen(onBack: () -> Unit) {
                             Spacer(Modifier.width(10.dp))
                             Text(
                                 errorText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                }
+
+                if (errorText == null && accessNote != null && !hosting) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Rounded.Info,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(19.dp),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                accessNote ?: "",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
@@ -337,13 +564,49 @@ fun HostScreen(onBack: () -> Unit) {
                     }
                 }
 
+                if (Build.VERSION.SDK_INT >= HostingAccessFlow.MIN_SDK) {
+                    Spacer(Modifier.height(14.dp))
+                    GlassCard {
+                        Text(
+                            "HOSTING STORAGE ACCESS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            if (accessGranted) {
+                                "Granted — folders you pick from shared storage can be " +
+                                    "hosted. You can revoke this in system settings at " +
+                                    "any time."
+                            } else {
+                                "Not granted — on Android 11 and later, hosting a picked " +
+                                    "folder (like Download) needs all-files access. The " +
+                                    "app vault folder works without it."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (!accessGranted) {
+                            Spacer(Modifier.height(12.dp))
+                            OutlinedButton(
+                                onClick = { launchAccessSettings(fromCard = false) },
+                                enabled = !busy,
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text("Grant storage access")
+                            }
+                        }
+                    }
+                }
+
                 Spacer(Modifier.height(14.dp))
                 GlassCard {
                     Text("Good to know", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(10.dp))
                     HelpLine("Hosting keeps running while you use other apps — a notification shows the address, with a Stop button. Closing that notification's session is the only way it ends; swiping the app away does not stop it.")
                     HelpLine("Anyone on this Wi-Fi can open the address, but uploads and changes need the PIN, and the QR code pairs one device without typing it.")
-                    HelpLine("Folder access: Android limits which folders apps may open directly. A picked folder works where Android allows it; if a pick is refused, the app vault folder always works. A computer plugged in by USB can find it under Android/data, in this app's Vault folder.")
+                    HelpLine("Folder access: on Android 11 and later, hosting a folder from shared storage (such as Download) needs “All files access” for AegisLAN — Android asks you to switch it on in system settings, and this screen is the only place the app ever asks for it. It is used only for the folder you pick here.")
+                    HelpLine("The permission never widens the server: it still serves only the one folder you chose, and paths cannot escape it. You can revoke access any time under Apps → AegisLAN in system settings. Without the grant, the app vault folder always works — a computer plugged in by USB can find it under Android/data, in this app's Vault folder.")
                     HelpLine("Traffic is HTTP on your local network. Host only on Wi-Fi you trust.")
                 }
                 Spacer(Modifier.height(28.dp))
@@ -445,6 +708,10 @@ private fun HelpLine(text: String) {
     )
     Spacer(Modifier.height(8.dp))
 }
+
+/** All-files access state; below API 30 there is no gate, so it counts as granted. */
+private fun hasAllFilesAccess(): Boolean =
+    Build.VERSION.SDK_INT < HostingAccessFlow.MIN_SDK || Environment.isExternalStorageManager()
 
 /** Desktop-style PIN grouping: a 6-digit PIN reads as two blocks of three. */
 private fun prettyPin(pin: String): String =
