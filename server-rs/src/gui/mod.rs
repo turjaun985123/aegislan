@@ -121,7 +121,7 @@ impl AegisApp {
         ui.add_space(6.0);
 
         theme::card().show(ui, |ui| {
-            ui.label(egui::RichText::new("Vault folder").font_family(theme::strong_family()));
+            ui.label(egui::RichText::new("Vault folder").family(theme::strong_family()));
             ui.horizontal(|ui| {
                 let field = egui::TextEdit::singleline(&mut self.host.root_dir)
                     .desired_width(ui.available_width() - 110.0);
@@ -138,7 +138,7 @@ impl AegisApp {
             });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Port").font_family(theme::strong_family()));
+                ui.label(egui::RichText::new("Port").family(theme::strong_family()));
                 let field = egui::TextEdit::singleline(&mut self.host.port_text).desired_width(76.0);
                 ui.add_enabled(!hosting, field);
                 ui.label(
@@ -153,7 +153,7 @@ impl AegisApp {
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new(phase_word(self.host.phase()))
-                        .font_family(theme::strong_family()),
+                        .family(theme::strong_family()),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if hosting {
@@ -176,7 +176,7 @@ impl AegisApp {
                     ui.add_space(6.0);
                     ui.label(
                         egui::RichText::new(err.to_string())
-                            .font_family(theme::strong_family()),
+                            .family(theme::strong_family()),
                     );
                 }
             }
@@ -200,16 +200,16 @@ impl AegisApp {
             ui.label(
                 egui::RichText::new(format!("Sharing “{}”", status.root_name))
                     .size(19.0)
-                    .font_family(theme::display_family()),
+                    .family(theme::display_family()),
             );
             ui.label(egui::RichText::new(status.root_path.clone()).color(theme::MUTED).small());
             ui.add_space(6.0);
-            ui.label(egui::RichText::new("Address").font_family(theme::strong_family()));
+            ui.label(egui::RichText::new("Address").family(theme::strong_family()));
             for addr in &addresses {
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new(addr.clone())
-                            .font_family(egui::FontFamily::Monospace)
+                            .family(egui::FontFamily::Monospace)
                             .size(16.0),
                     );
                     if ui.small_button("Copy").clicked() {
@@ -218,12 +218,12 @@ impl AegisApp {
                 });
             }
             ui.add_space(6.0);
-            ui.label(egui::RichText::new("Pairing PIN").font_family(theme::strong_family()));
+            ui.label(egui::RichText::new("Pairing PIN").family(theme::strong_family()));
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new(pretty_pin(&status.pin))
                         .size(30.0)
-                        .font_family(egui::FontFamily::Monospace),
+                        .family(egui::FontFamily::Monospace),
                 );
                 if ui.small_button("Copy").clicked() {
                     ui.ctx().copy_text(status.pin.clone());
@@ -255,7 +255,7 @@ impl AegisApp {
 
     fn log_card(&mut self, ui: &mut egui::Ui) {
         theme::card().show(ui, |ui| {
-            ui.label(egui::RichText::new("Server log").font_family(theme::strong_family()));
+            ui.label(egui::RichText::new("Server log").family(theme::strong_family()));
             ui.add_space(4.0);
             let text = self.host.logs().join("\n");
             egui::ScrollArea::vertical()
@@ -265,7 +265,7 @@ impl AegisApp {
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(text)
-                                .font_family(egui::FontFamily::Monospace)
+                                .family(egui::FontFamily::Monospace)
                                 .size(12.0),
                         )
                         .wrap(),
@@ -288,7 +288,7 @@ impl AegisApp {
         theme::card().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("Servers on this network").font_family(theme::strong_family()),
+                    egui::RichText::new("Servers on this network").family(theme::strong_family()),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let label = if self.connect.searching {
@@ -318,7 +318,7 @@ impl AegisApp {
                     ui.horizontal(|ui| {
                         ui.label(
                             egui::RichText::new(server.hostname.clone())
-                                .font_family(theme::strong_family()),
+                                .family(theme::strong_family()),
                         );
                         ui.label(
                             egui::RichText::new(format!("— {}", server.root_name))
@@ -326,7 +326,7 @@ impl AegisApp {
                         );
                         ui.label(
                             egui::RichText::new(server.url.clone())
-                                .font_family(egui::FontFamily::Monospace)
+                                .family(egui::FontFamily::Monospace)
                                 .color(theme::MUTED),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -344,14 +344,14 @@ impl AegisApp {
         ui.add_space(10.0);
 
         theme::card().show(ui, |ui| {
-            ui.label(egui::RichText::new("Server address").font_family(theme::strong_family()));
+            ui.label(egui::RichText::new("Server address").family(theme::strong_family()));
             ui.add(
                 egui::TextEdit::singleline(&mut self.connect.address)
                     .hint_text("192.168.0.101:8080")
                     .desired_width(320.0),
             );
             ui.add_space(4.0);
-            ui.label(egui::RichText::new("Pairing PIN").font_family(theme::strong_family()));
+            ui.label(egui::RichText::new("Pairing PIN").family(theme::strong_family()));
             ui.add(
                 egui::TextEdit::singleline(&mut self.connect.pin)
                     .password(true)
@@ -373,7 +373,7 @@ impl AegisApp {
                 }
                 ConnectPhase::Done(SignInOutcome::Failed(msg)) => {
                     ui.add_space(6.0);
-                    ui.label(egui::RichText::new(msg.clone()).font_family(theme::strong_family()));
+                    ui.label(egui::RichText::new(msg.clone()).family(theme::strong_family()));
                 }
                 ConnectPhase::Done(outcome) => {
                     // Clone out of the phase first: opening the browser
@@ -395,7 +395,7 @@ impl AegisApp {
                         } else {
                             format!("Connected to {label} — no PIN needed for browsing.")
                         };
-                        ui.label(egui::RichText::new(headline).font_family(theme::strong_family()));
+                        ui.label(egui::RichText::new(headline).family(theme::strong_family()));
                         ui.horizontal(|ui| {
                             if ui.button("Open in browser").clicked() {
                                 if let Err(e) = connect::open_browser(&url) {
@@ -405,7 +405,7 @@ impl AegisApp {
                             }
                             ui.label(
                                 egui::RichText::new(url)
-                                    .font_family(egui::FontFamily::Monospace)
+                                    .family(egui::FontFamily::Monospace)
                                     .color(theme::MUTED),
                             );
                         });
@@ -428,7 +428,7 @@ impl eframe::App for AegisApp {
                 ui.label(
                     egui::RichText::new("AegisLAN")
                         .size(27.0)
-                        .font_family(theme::display_family()),
+                        .family(theme::display_family()),
                 );
                 ui.label(
                     egui::RichText::new(format!("Desktop · v{}", crate::config::APP_VERSION))

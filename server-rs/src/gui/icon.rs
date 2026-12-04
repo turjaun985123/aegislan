@@ -67,20 +67,20 @@ pub fn qr_texture(ctx: &egui::Context, payload: &str) -> Option<egui::TextureHan
     const SCALE: usize = 6;
     let dim = (code.size() + QUIET * 2) as usize;
     let px = dim * SCALE;
-    let ink = egui::Color32::from_rgb(0x1D, 0x14, 0x0D);
-    let mut pixels = Vec::with_capacity(px * px);
+    // RGBA bytes: ink modules in the Shelf ink colour, paper white.
+    let mut rgba = Vec::with_capacity(px * px * 4);
     for y in 0..px {
         for x in 0..px {
             let mx = (x / SCALE) as i32 - QUIET;
             let my = (y / SCALE) as i32 - QUIET;
-            pixels.push(if code.get(mx, my) {
-                ink
+            if code.get(mx, my) {
+                rgba.extend_from_slice(&[0x1D, 0x14, 0x0D, 0xFF]);
             } else {
-                egui::Color32::WHITE
-            });
+                rgba.extend_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF]);
+            }
         }
     }
-    let image = egui::ColorImage::new([px, px], pixels);
+    let image = egui::ColorImage::from_rgba_unmultiplied([px, px], &rgba);
     Some(ctx.load_texture("aegislan-pair-qr", image, egui::TextureOptions::NEAREST))
 }
 
