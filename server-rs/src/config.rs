@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 pub const APP_NAME: &str = "AegisLAN";
-pub const APP_VERSION: &str = "2.2.3";
+pub const APP_VERSION: &str = "2.3.0";
 pub const DEFAULT_HTTP_PORT: u16 = 8080;
 pub const DISCOVERY_PORT: u16 = 53539;
 pub const DEFAULT_MAX_UPLOAD_BYTES: u64 = 512 * 1024 * 1024; // 512 MiB

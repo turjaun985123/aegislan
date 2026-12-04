@@ -184,6 +184,94 @@ fn errno() -> i32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
 
+/// MSG_NOSIGNAL where the platform spells it; elsewhere 0 — SIGPIPE is
+/// blocked process-wide before any thread spawns (see main), which is
+/// the same protection the C++ macOS build relied on.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const SEND_FLAGS: libc::c_int = libc::MSG_NOSIGNAL;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const SEND_FLAGS: libc::c_int = 0;
+
+/// accept(2) with close-on-exec on the new socket: accept4 on
+/// Linux/Android, accept + fcntl on macOS (which has no accept4).
+fn accept_cloexec(listener: RawFd) -> RawFd {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    unsafe {
+        libc::accept4(
+            listener,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            libc::SOCK_CLOEXEC,
+        )
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    unsafe {
+        let fd = libc::accept(listener, std::ptr::null_mut(), std::ptr::null_mut());
+        if fd >= 0 {
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        fd
+    }
+}
+
+/// pipe2(O_NONBLOCK|O_CLOEXEC) on Linux/Android; pipe + fcntl on macOS.
+fn make_wake_pipe(fds: &mut [RawFd; 2]) -> i32 {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    unsafe {
+        libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    unsafe {
+        let rc = libc::pipe(fds.as_mut_ptr());
+        if rc == 0 {
+            for &fd in fds.iter() {
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                let fl = libc::fcntl(fd, libc::F_GETFL);
+                if fl >= 0 {
+                    libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
+                }
+            }
+        }
+        rc
+    }
+}
+
+/// sendfile(2) with the platform's argument order. Linux/Android:
+/// sendfile(out=socket, in=file, &offset, count). macOS reverses the
+/// fds and reports the byte count through an in/out length parameter;
+/// bytes moved alongside an error still count as progress, as on Linux.
+fn send_file_range(socket: RawFd, file: RawFd, offset: &mut u64, count: usize) -> i64 {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    unsafe {
+        libc::sendfile(socket, file, offset as *mut u64 as *mut libc::off_t, count) as i64
+    }
+    #[cfg(target_os = "macos")]
+    unsafe {
+        let mut len = count as libc::off_t;
+        let rc = libc::sendfile(
+            file,
+            socket,
+            *offset as libc::off_t,
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        );
+        if len > 0 {
+            *offset += len as u64;
+            len as i64
+        } else if rc != 0 {
+            -1
+        } else {
+            0
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    {
+        let _ = (socket, file, offset, count);
+        -1
+    }
+}
+
 /// poll(POLLIN, timeout) then a single recv.
 /// Ok(n) with n==0 = clean EOF; Err(Timeout) on poll timeout / EAGAIN.
 pub fn recv_some_timeout(fd: RawFd, buf: &mut [u8], timeout_ms: i32) -> Result<usize, VfsError> {
@@ -248,7 +336,7 @@ pub fn send_all(fd: RawFd, data: &[u8]) -> Result<(), VfsError> {
                 fd,
                 data[offset..].as_ptr() as *const libc::c_void,
                 data.len() - offset,
-                libc::MSG_NOSIGNAL,
+                SEND_FLAGS,
             )
         };
         if n > 0 {
@@ -820,7 +908,7 @@ impl HttpServer {
         }
         let listener = netutil::create_tcp_listener(&self.cfg.bind_host, self.cfg.port)?;
         let mut fds = [0 as RawFd; 2];
-        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) } != 0 {
+        if make_wake_pipe(&mut fds) != 0 {
             unsafe { libc::close(listener) };
             return Err(VfsError {
                 code: ErrorCode::IoError,
@@ -965,9 +1053,7 @@ impl HttpServer {
             }
             if pfds[0].revents & libc::POLLIN != 0 {
                 for _ in 0..32 {
-                    let client = unsafe {
-                        libc::accept4(self.listener_fd, std::ptr::null_mut(), std::ptr::null_mut(), libc::SOCK_CLOEXEC)
-                    };
+                    let client = accept_cloexec(self.listener_fd);
                     if client < 0 {
                         let e = errno();
                         if e == libc::EINTR {
@@ -1237,9 +1323,7 @@ fn write_response(fd: RawFd, res: &mut HttpResponse, keep_alive: bool, stats: &S
                 return false;
             }
             let chunk = remaining.min(1u64 << 30);
-            let n = unsafe {
-                libc::sendfile(fd, res.file_fd, &mut offset as *mut u64 as *mut libc::off_t, chunk as usize)
-            };
+            let n = send_file_range(fd, res.file_fd, &mut offset, chunk as usize);
             if n > 0 {
                 remaining -= n as u64;
                 sent_bytes += n as u64;

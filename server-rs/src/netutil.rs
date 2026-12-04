@@ -156,6 +156,18 @@ pub fn local_hostname() -> String {
 /// Create a non-blocking TCP listener, mirroring create_tcp_listener:
 /// getaddrinfo with AI_PASSIVE|AI_NUMERICHOST first, retry without
 /// NUMERICHOST; first address that binds + listens wins.
+/// SOCK_CLOEXEC|SOCK_NONBLOCK for the listener's socket(2) type word
+/// on Linux/Android; macOS spells neither, so create_tcp_listener's
+/// caller applies both via fcntl there instead.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn listener_sock_flags() -> libc::c_int {
+    libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK
+}
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn listener_sock_flags() -> libc::c_int {
+    0
+}
+
 pub fn create_tcp_listener(bind_host: &str, port: u16) -> VResult<RawFd> {
     for numeric_only in [true, false] {
         let fd = try_listener_with(bind_host, port, numeric_only)?;
@@ -204,12 +216,22 @@ fn try_listener_with(bind_host: &str, port: u16, numeric_only: bool) -> VResult<
         let fd = unsafe {
             libc::socket(
                 ai.ai_family,
-                ai.ai_socktype | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+                ai.ai_socktype | listener_sock_flags(),
                 ai.ai_protocol,
             )
         };
         if fd < 0 {
             continue;
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        unsafe {
+            // macOS socket(2) type has no SOCK_CLOEXEC/SOCK_NONBLOCK:
+            // set both via fcntl instead (same end state).
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            let fl = libc::fcntl(fd, libc::F_GETFL);
+            if fl >= 0 {
+                libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
+            }
         }
         let on: libc::c_int = 1;
         unsafe {

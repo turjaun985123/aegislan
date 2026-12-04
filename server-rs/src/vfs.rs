@@ -58,6 +58,42 @@ fn errno() -> i32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
 
+/// Address of the thread-local errno cell, spelled per libc flavour.
+/// Used by the readdir loops, which must zero errno before the call to
+/// distinguish end-of-directory from a real error.
+#[cfg(target_os = "linux")]
+fn errno_slot() -> *mut i32 {
+    unsafe { libc::__errno_location() }
+}
+#[cfg(target_os = "android")]
+fn errno_slot() -> *mut i32 {
+    unsafe { libc::__errno() }
+}
+#[cfg(target_os = "macos")]
+fn errno_slot() -> *mut i32 {
+    unsafe { libc::__error() }
+}
+
+/// fdatasync(2) where the platform has it. macOS has no fdatasync:
+/// F_FULLFSYNC is its stronger equivalent (the C++ macOS build made the
+/// same choice), with fsync as fallback for filesystems refusing it.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn sync_data_fd(fd: RawFd) -> i32 {
+    unsafe { libc::fdatasync(fd) }
+}
+#[cfg(target_os = "macos")]
+fn sync_data_fd(fd: RawFd) -> i32 {
+    if unsafe { libc::fcntl(fd, libc::F_FULLFSYNC) } == 0 {
+        0
+    } else {
+        unsafe { libc::fsync(fd) }
+    }
+}
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+fn sync_data_fd(fd: RawFd) -> i32 {
+    unsafe { libc::fsync(fd) }
+}
+
 pub fn map_errno(err: i32, context: &str) -> VfsError {
     let code = match err {
         libc::ELOOP => ErrorCode::SymlinkBlocked,
@@ -163,10 +199,10 @@ fn read_dir_entries(dirfd: RawFd) -> VResult<Vec<(String, libc::stat)>> {
     let mut out = Vec::new();
     let mut read_err: Option<VfsError> = None;
     loop {
-        unsafe { *libc::__errno_location() = 0 };
+        unsafe { *errno_slot() = 0 };
         let ent = unsafe { libc::readdir(dir) };
         if ent.is_null() {
-            let e = unsafe { *libc::__errno_location() };
+            let e = unsafe { *errno_slot() };
             if e != 0 {
                 read_err = Some(map_errno(e, "readdir"));
             }
@@ -201,6 +237,9 @@ fn rename_noreplace(olddirfd: RawFd, old: &str, newdirfd: RawFd, new: &str) -> i
         Err(_) => return libc::EINVAL,
     };
     if RENAME_NOREPLACE_SUPPORTED.load(Ordering::Relaxed) {
+        // renameat2(RENAME_NOREPLACE) on Linux/Android; renameatx_np
+        // (RENAME_EXCL) is the macOS spelling of the same guarantee.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let rc = unsafe {
             libc::syscall(
                 libc::SYS_renameat2,
@@ -211,6 +250,18 @@ fn rename_noreplace(olddirfd: RawFd, old: &str, newdirfd: RawFd, new: &str) -> i
                 libc::RENAME_NOREPLACE,
             )
         };
+        #[cfg(target_os = "macos")]
+        let rc = unsafe {
+            libc::renameatx_np(
+                olddirfd,
+                cold.as_ptr(),
+                newdirfd,
+                cnew.as_ptr(),
+                libc::RENAME_EXCL,
+            ) as i64
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+        let rc = unsafe { libc::renameat(olddirfd, cold.as_ptr(), newdirfd, cnew.as_ptr()) as i64 };
         if rc == 0 {
             return 0;
         }
@@ -809,10 +860,10 @@ impl SafeVfs {
             let mut out = Vec::new();
             let mut read_err: Option<VfsError> = None;
             loop {
-                unsafe { *libc::__errno_location() = 0 };
+                unsafe { *errno_slot() = 0 };
                 let ent = unsafe { libc::readdir(dir) };
                 if ent.is_null() {
-                    let e = unsafe { *libc::__errno_location() };
+                    let e = unsafe { *errno_slot() };
                     if e != 0 {
                         read_err = Some(map_errno(e, "readdir delete validation"));
                     }
@@ -918,10 +969,10 @@ impl SafeVfs {
             let mut out: Vec<(String, bool)> = Vec::new();
             let mut failure: Option<VfsError> = None;
             loop {
-                unsafe { *libc::__errno_location() = 0 };
+                unsafe { *errno_slot() = 0 };
                 let ent = unsafe { libc::readdir(dir) };
                 if ent.is_null() {
-                    let e = unsafe { *libc::__errno_location() };
+                    let e = unsafe { *errno_slot() };
                     if e != 0 {
                         failure = Some(map_errno(e, "readdir delete"));
                     }
@@ -1250,7 +1301,7 @@ impl AtomicUpload {
                 ));
             }
         }
-        if unsafe { libc::fdatasync(self.tmp_fd) } != 0 {
+        if sync_data_fd(self.tmp_fd) != 0 {
             let e = errno();
             return Err(map_errno(e, "upload commit fdatasync"));
         }

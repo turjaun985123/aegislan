@@ -1,8 +1,9 @@
-//! AegisLAN server — Rust port of the C++ server (branch `rust-server`).
+//! AegisLAN server — the Rust server (the main server since v2.3.0;
+//! originally a port of the C++ server, now archived under legacy-cpp/).
 //! Behaviour mirrors `legacy-cpp/src/main.cpp` at v2.2.3: fail-closed CSPRNG
 //! self-test, banner + startup card, background housekeeping (census warm
 //! + staging sweep) after listen, terminal pairing-QR reprint every 240 s,
-//! graceful shutdown via signalfd.
+//! graceful shutdown via a signal fd.
 
 use aegislan_rs::auth::AuthManager;
 use aegislan_rs::config::{
@@ -599,14 +600,7 @@ fn real_main() -> i32 {
     }
 
     // Signal fd from the mask installed above.
-    let signal_fd = unsafe {
-        let mut mask: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut mask);
-        libc::sigaddset(&mut mask, libc::SIGINT);
-        libc::sigaddset(&mut mask, libc::SIGTERM);
-        libc::sigaddset(&mut mask, libc::SIGPIPE);
-        libc::signalfd(-1, &mask, libc::SFD_CLOEXEC)
-    };
+    let signal_fd = make_signal_fd();
     if signal_fd < 0 {
         eprintln!("{} {}", paint.red("error: "), "unable to create signalfd");
         return 1;
@@ -655,6 +649,53 @@ fn real_main() -> i32 {
         );
     }
     0
+}
+
+/// A pollable fd that becomes readable when SIGINT/SIGTERM arrives:
+/// signalfd on Linux/Android. macOS has no signalfd, so a sigwait
+/// thread feeds a self-pipe — the accept loop only ever checks the fd
+/// for readability, so the two are interchangeable there. (SIGPIPE is
+/// in the signalfd mask on Linux; on macOS it stays blocked and is
+/// simply never delivered, which is all the server needs.)
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn make_signal_fd() -> i32 {
+    unsafe {
+        let mut mask: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut mask);
+        libc::sigaddset(&mut mask, libc::SIGINT);
+        libc::sigaddset(&mut mask, libc::SIGTERM);
+        libc::sigaddset(&mut mask, libc::SIGPIPE);
+        libc::signalfd(-1, &mask, libc::SFD_CLOEXEC)
+    }
+}
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn make_signal_fd() -> i32 {
+    let mut fds = [0i32; 2];
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return -1;
+    }
+    for &fd in fds.iter() {
+        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+    }
+    let write_end = fds[1];
+    std::thread::spawn(move || {
+        unsafe {
+            let mut mask: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut mask);
+            libc::sigaddset(&mut mask, libc::SIGINT);
+            libc::sigaddset(&mut mask, libc::SIGTERM);
+            let mut sig: libc::c_int = 0;
+            if libc::sigwait(&mask, &mut sig) == 0 {
+                let bytes = (sig as u64).to_ne_bytes();
+                libc::write(
+                    write_end,
+                    bytes.as_ptr() as *const libc::c_void,
+                    bytes.len(),
+                );
+            }
+        }
+    });
+    fds[0]
 }
 
 fn main() {
