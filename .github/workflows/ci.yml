@@ -78,10 +78,17 @@ jobs:
           # packages installed above pull the matching runtime ones).
           # (dpkg-shlibdeps refuses to run outside a source tree, so it
           # cannot be used on this staged binary.)
+          TRIPLET="$(cc -dumpmachine)"
           DEPS="$(for so in $(readelf -d "$PKG/usr/bin/aegislan" | grep NEEDED | sed -E 's/.*\[(.*)\]/\1/'); do
-            dpkg-query -S "*/$so" 2>/dev/null | head -1 | cut -d: -f1
+            # Prefer the owner in this arch's multiarch dir (a bare
+            # glob also matches e.g. /usr/lib32 files owned by the
+            # 32-bit compat packages on amd64).
+            dpkg-query -S "*/$so" 2>/dev/null | grep -m1 "lib/$TRIPLET/" | cut -d: -f1
           done | sort -u | paste -sd "," - | sed 's/,/, /g')"
           if [ -z "$DEPS" ]; then DEPS="libc6"; fi
+          # egui/winit/glutin dlopen these at runtime (not NEEDED):
+          # name them so a minimal system still gets a working GUI.
+          DEPS="$DEPS, libx11-6, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libgl1"
           echo "binary Depends: $DEPS"
           SIZE_KB=$(du -sk "$PKG/usr" | cut -f1)
           cat > "$PKG/DEBIAN/control" <<EOF
@@ -420,10 +427,17 @@ jobs:
           # packages installed above pull the matching runtime ones).
           # (dpkg-shlibdeps refuses to run outside a source tree, so it
           # cannot be used on this staged binary.)
+          TRIPLET="$(cc -dumpmachine)"
           DEPS="$(for so in $(readelf -d "$PKG/usr/bin/aegislan" | grep NEEDED | sed -E 's/.*\[(.*)\]/\1/'); do
-            dpkg-query -S "*/$so" 2>/dev/null | head -1 | cut -d: -f1
+            # Prefer the owner in this arch's multiarch dir (a bare
+            # glob also matches e.g. /usr/lib32 files owned by the
+            # 32-bit compat packages on amd64).
+            dpkg-query -S "*/$so" 2>/dev/null | grep -m1 "lib/$TRIPLET/" | cut -d: -f1
           done | sort -u | paste -sd "," - | sed 's/,/, /g')"
           if [ -z "$DEPS" ]; then DEPS="libc6"; fi
+          # egui/winit/glutin dlopen these at runtime (not NEEDED):
+          # name them so a minimal system still gets a working GUI.
+          DEPS="$DEPS, libx11-6, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libgl1"
           echo "binary Depends: $DEPS"
           SIZE_KB=$(du -sk "$PKG/usr" | cut -f1)
           cat > "$PKG/DEBIAN/control" <<EOF
