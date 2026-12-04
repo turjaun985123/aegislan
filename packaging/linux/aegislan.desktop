@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=AegisLAN
+Comment=Private file vault for your local network
+Exec=aegislan --gui
+Icon=aegislan
+Terminal=false
+Categories=Network;FileTransfer;Utility;
+Keywords=file sharing;lan;vault;server;
+StartupNotify=true

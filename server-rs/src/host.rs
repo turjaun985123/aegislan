@@ -79,6 +79,7 @@ pub struct HostedServer {
     stop: ServerStopHandle,
     router: Arc<Router>,
     auth: Arc<AuthManager>,
+    logger: Arc<Logger>,
     port: u16,
     root_name: String,
     root_path: String,
@@ -210,6 +211,7 @@ impl HostedServer {
             stop,
             router,
             auth,
+            logger,
             port: opts.port,
             root_name,
             root_path,
@@ -239,6 +241,15 @@ impl HostedServer {
             root_path: self.root_path.clone(),
             version: APP_VERSION.to_string(),
         }
+    }
+
+    /// Recent audit-ring entries (oldest first), the same ring that
+    /// backs /api/logs. The desktop GUI's log pane renders these; the
+    /// hosted logger is quiet on stdout, so the ring is the only place
+    /// its lines exist. Added for the GUI (v2.5.0); the Android FFI
+    /// surface does not use it.
+    pub fn recent_audit(&self, max_items: usize) -> Vec<crate::logger::AuditEntry> {
+        self.logger.recent_audit(max_items)
     }
 
     /// A fresh pairing payload (`aegislan://pair?...`) for the Host

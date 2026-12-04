@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>AegisLAN</string>
+	<key>CFBundleDisplayName</key>
+	<string>AegisLAN</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.aegislan.app</string>
+	<key>CFBundleVersion</key>
+	<string>2.5.0</string>
+	<key>CFBundleShortVersionString</key>
+	<string>2.5.0</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<!-- The bundle's executable is the tiny launcher (launcher.c): it
+	     execs the real "aegislan" binary next to it with --gui, so the
+	     CLI binary itself keeps its exact terminal behaviour —
+	     double-clicking the .app is the only thing that implies GUI. -->
+	<key>CFBundleExecutable</key>
+	<string>AegisLAN</string>
+	<key>CFBundleIconFile</key>
+	<string>AegisLAN</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+</dict>
+</plist>

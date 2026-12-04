@@ -1,6 +1,6 @@
 [package]
 name = "aegislan-rs"
-version = "2.4.1"
+version = "2.5.0"
 edition = "2021"
 license = "MIT"
 description = "AegisLAN server — Rust implementation (the main server since v2.3.0; C++ original archived under legacy-cpp/)"
@@ -16,11 +16,23 @@ crate-type = ["rlib", "cdylib"]
 name = "aegislan"
 path = "src/main.rs"
 
+# The desktop GUI (v2.5.0) is an opt-in feature so the headless builds
+# (Android .so, Termux/android-server binary) never compile it. The
+# desktop release jobs build with `--features gui`.
+[features]
+gui = ["dep:eframe", "dep:rfd"]
+
 [dependencies]
 getrandom = "0.3"
 sha2 = "0.10"
 libc = "0.2"
 qrcode = "0.14"
+
+# Desktop GUI (feature `gui` only): egui via eframe with the glow
+# (OpenGL) backend — pure Rust, single binary, no system webview.
+# rfd provides the native folder picker (GTK3 backend on Linux).
+eframe = { version = "0.29", optional = true, default-features = false, features = ["glow", "default_fonts", "x11"] }
+rfd = { version = "0.15", optional = true, features = ["gtk3"] }
 
 # JNI bridge for the Android hosting feature (compiled only for
 # Android targets; the desktop/Termux binaries never see it).

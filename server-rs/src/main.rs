@@ -146,6 +146,11 @@ fn print_help(paint: &Paint) {
     flag(&mut o, "--open-rw", "No PIN at all. Only for a fully trusted private network");
     o.push('\n');
     section(&mut o, "INTERFACE");
+    flag(
+        &mut o,
+        "--gui",
+        "Open the desktop GUI (host + connect) instead of running in the terminal; 'aegislan gui' works too (desktop builds only)",
+    );
     flag(&mut o, "--no-banner", "Hide the ASCII banner");
     flag(&mut o, "--no-qr", "Hide the terminal QR code");
     flag(&mut o, "--no-color", "Disable ANSI color (also honours NO_COLOR)");
@@ -353,6 +358,13 @@ fn real_main() -> i32 {
     };
 
     let args: Vec<String> = std::env::args().collect();
+    // Desktop GUI (v2.5.0): `aegislan --gui` / `aegislan gui`, only
+    // as the FIRST argument — every other invocation, including all
+    // existing flag combinations, keeps the exact headless behaviour
+    // scripts and Termux rely on.
+    if args.len() > 1 && (args[1] == "--gui" || args[1] == "gui") {
+        return aegislan_rs::run_gui();
+    }
     let cfg = match parse_cli_args(&args) {
         Ok(c) => c,
         Err(e) => {
