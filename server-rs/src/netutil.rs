@@ -179,7 +179,7 @@ pub fn discover_lan_interfaces() -> Vec<LanInterface> {
         while !adapter.is_null() {
             let a = &*adapter;
             adapter = a.Next;
-            if a.OperStatus.0 != IF_OPER_STATUS_UP {
+            if a.OperStatus != IF_OPER_STATUS_UP {
                 continue;
             }
             if a.IfType == IF_TYPE_SOFTWARE_LOOPBACK {
