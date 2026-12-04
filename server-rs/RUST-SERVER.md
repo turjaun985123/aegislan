@@ -45,10 +45,37 @@ implementations, not frameworks:
 | `sha2` 0.10 | SHA-256 for session-token and pairing-ticket storage keys. A hand-rolled SHA-256 would be reckless. |
 | `libc` 0.2 | syscall surface the port genuinely needs: openat/fstatat/sendfile/signalfd/getifaddrs/poll. The C++ uses the same syscalls directly. |
 | `qrcode` 0.14 | QR module matrix generation (byte mode, EC level L, versions 1–6 — the same envelope as the hand-rolled C++ encoder). Terminal and SVG rendering are hand-ported to match `qr.cpp` byte-for-byte given the matrix. |
+| `jni` 0.21 (Android targets only) | The JNI bridge for in-app hosting (v2.4.0). Hand-declaring the JNIEnv vtable would be exactly the reckless kind of FFI this table exists to avoid; the crate is compiled only for `cfg(target_os = "android")` and never reaches the desktop/Termux binaries. |
+| `windows-sys` 0.59 (Windows only) | Winsock2 / IP Helper / console bindings for the Windows backend; the NT VFS calls are hand-declared in `vfs/backend_win.rs`. |
 
 No web framework (no axum/actix/tokio), no async runtime, no serde —
 JSON is built and parsed by hand exactly as the C++ does, so field
 order and error strings match byte-for-byte.
+
+## In-app hosting (v2.4.0): the server as a library
+
+The same server also ships as `libaegislan_server.so` inside the
+Android APK, so the phone can host a vault with no Termux involved.
+Three thin layers, no forked logic:
+
+- `src/host.rs` — `HostedServer`: the binary's wiring (VFS, auth,
+  router, HTTP server, background census, UDP discovery) minus the
+  terminal UI and process signals. Shutdown goes through the server's
+  own stop handle — the same path the Windows console handler uses.
+- `src/ffi.rs` — a small C ABI (`aegis_start` / `aegis_status` /
+  `aegis_pair_payload` / `aegis_stop` / `aegis_free_string`),
+  panic-guarded and null-tolerant. Status crosses the boundary as
+  the flat JSON object the Kotlin parser expects.
+- `src/jni_api.rs` — Android-only JNI bridge
+  (`com.aegislan.app.hosting.NativeServer`) holding the single live
+  handle in a process-global slot; the app hosts one vault at a time.
+
+The crate builds as `rlib + cdylib`; CI cross-builds the .so for
+arm64-v8a and armeabi-v7a with the NDK r27 toolchain, verifies the
+exported JNI/C-ABI symbols, and the Android job verifies the right
+.so lands in each split APK. `tests/host_tests.rs` drives the C ABI
+end-to-end on desktop CI (health, status, full pairing redemption,
+embedded web UI, port-conflict contract).
 
 ## Feature-parity checklist
 
