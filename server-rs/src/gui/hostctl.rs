@@ -405,7 +405,9 @@ mod tests {
         ctl.root_dir = String::new();
         ctl.start();
         assert!(ctl.last_error().unwrap().contains("Choose the folder"));
-        ctl.root_dir = "/tmp".to_string();
+        // A folder that exists on every platform (the test's third
+        // leg needs start() to get PAST the folder check).
+        ctl.root_dir = std::env::temp_dir().to_string_lossy().into_owned();
         ctl.port_text = "abc".to_string();
         ctl.start();
         assert!(ctl.last_error().unwrap().contains("port must be a number"));

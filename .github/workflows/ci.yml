@@ -73,9 +73,16 @@ jobs:
           install -m 0644 web/icon-192.png "$PKG/usr/share/icons/hicolor/192x192/apps/aegislan.png"
           install -m 0644 web/favicon-32.png "$PKG/usr/share/icons/hicolor/32x32/apps/aegislan.png"
           install -m 0644 README.md "$PKG/usr/share/doc/aegislan/README.md"
-          DEPS="$(dpkg-shlibdeps -O "$PKG/usr/bin/aegislan" 2>/dev/null | sed 's/^shlibs:Depends=//')"
+          # Depends from the binary's DIRECT NEEDED sonames, mapped to
+          # the packages that own those files on this runner (the -dev
+          # packages installed above pull the matching runtime ones).
+          # (dpkg-shlibdeps refuses to run outside a source tree, so it
+          # cannot be used on this staged binary.)
+          DEPS="$(for so in $(readelf -d "$PKG/usr/bin/aegislan" | grep NEEDED | sed -E 's/.*\[(.*)\]/\1/'); do
+            dpkg-query -S "*/$so" 2>/dev/null | head -1 | cut -d: -f1
+          done | sort -u | paste -sd "," - | sed 's/,/, /g')"
           if [ -z "$DEPS" ]; then DEPS="libc6"; fi
-          echo "shlibdeps: $DEPS"
+          echo "binary Depends: $DEPS"
           SIZE_KB=$(du -sk "$PKG/usr" | cut -f1)
           cat > "$PKG/DEBIAN/control" <<EOF
           Package: aegislan
@@ -104,6 +111,7 @@ jobs:
           rm -rf deb-root && mkdir deb-root
           dpkg-deb -x dist/aegislan_2.5.0_amd64.deb deb-root
           deb-root/usr/bin/aegislan --version
+          if ldd deb-root/usr/bin/aegislan | grep -q "not found"; then echo "::error::unresolved libraries in the packaged binary" >&2; ldd deb-root/usr/bin/aegislan; exit 1; fi
           grep -q "Exec=aegislan --gui" deb-root/usr/share/applications/aegislan.desktop
 
       - name: Check web JS syntax
@@ -407,9 +415,16 @@ jobs:
           install -m 0644 web/icon-192.png "$PKG/usr/share/icons/hicolor/192x192/apps/aegislan.png"
           install -m 0644 web/favicon-32.png "$PKG/usr/share/icons/hicolor/32x32/apps/aegislan.png"
           install -m 0644 README.md "$PKG/usr/share/doc/aegislan/README.md"
-          DEPS="$(dpkg-shlibdeps -O "$PKG/usr/bin/aegislan" 2>/dev/null | sed 's/^shlibs:Depends=//')"
+          # Depends from the binary's DIRECT NEEDED sonames, mapped to
+          # the packages that own those files on this runner (the -dev
+          # packages installed above pull the matching runtime ones).
+          # (dpkg-shlibdeps refuses to run outside a source tree, so it
+          # cannot be used on this staged binary.)
+          DEPS="$(for so in $(readelf -d "$PKG/usr/bin/aegislan" | grep NEEDED | sed -E 's/.*\[(.*)\]/\1/'); do
+            dpkg-query -S "*/$so" 2>/dev/null | head -1 | cut -d: -f1
+          done | sort -u | paste -sd "," - | sed 's/,/, /g')"
           if [ -z "$DEPS" ]; then DEPS="libc6"; fi
-          echo "shlibdeps: $DEPS"
+          echo "binary Depends: $DEPS"
           SIZE_KB=$(du -sk "$PKG/usr" | cut -f1)
           cat > "$PKG/DEBIAN/control" <<EOF
           Package: aegislan
@@ -438,6 +453,7 @@ jobs:
           rm -rf deb-root && mkdir deb-root
           dpkg-deb -x dist/aegislan_2.5.0_arm64.deb deb-root
           deb-root/usr/bin/aegislan --version
+          if ldd deb-root/usr/bin/aegislan | grep -q "not found"; then echo "::error::unresolved libraries in the packaged binary" >&2; ldd deb-root/usr/bin/aegislan; exit 1; fi
           grep -q "Exec=aegislan --gui" deb-root/usr/share/applications/aegislan.desktop
 
       - name: Package binary
