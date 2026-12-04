@@ -396,7 +396,7 @@ fn query_stat(handle: RawFd, out: &mut WinStat) -> bool {
         }
         out.is_dir = standard.directory != 0;
         out.is_reparse = attrs & ATTR_REPARSE_POINT != 0;
-        out.size = if standard.directory {
+        out.size = if standard.directory != 0 {
             0
         } else {
             standard.end_of_file.max(0) as u64
@@ -630,13 +630,13 @@ impl SafeVfs {
         let wpath: Vec<u16> = canon_str.encode_utf16().chain(std::iter::once(0)).collect();
         let handle = unsafe {
             CreateFileW(
-                windows_sys::core::PCWSTR(wpath.as_ptr()),
+                wpath.as_ptr(),
                 FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                None,
+                std::ptr::null(),
                 OPEN_EXISTING,
                 FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-                None,
+                std::ptr::null_mut(),
             )
         };
         if to_raw(handle) == plat::INVALID_FD {
@@ -1230,8 +1230,8 @@ impl AtomicUpload {
                     to_handle(self.tmp_fd),
                     data[offset..].as_ptr(),
                     want,
-                    Some(&mut wrote),
-                    None,
+                    &mut wrote,
+                    std::ptr::null_mut(),
                 )
             };
             if ok == 0 {

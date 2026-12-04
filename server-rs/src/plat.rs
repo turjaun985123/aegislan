@@ -242,8 +242,8 @@ pub fn accept_socket(listener: RawFd) -> RawFd {
         use windows_sys::Win32::Networking::WinSock::{accept, INVALID_SOCKET};
         let s = accept(
             listener as windows_sys::Win32::Networking::WinSock::SOCKET,
-            None,
-            None,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
         );
         if s == INVALID_SOCKET {
             set_last_socket_error_from_wsa();
@@ -509,8 +509,8 @@ pub fn file_read_at(fd: RawFd, buf: &mut [u8], offset: u64) -> std::io::Result<u
             fd as HANDLE,
             buf.as_mut_ptr(),
             want,
-            Some(&mut got),
-            Some(&mut ov),
+            &mut got,
+            &mut ov,
         );
         if ok == 0 {
             if GetLastError() == ERROR_HANDLE_EOF {
@@ -602,9 +602,9 @@ pub fn stdout_is_tty() -> bool {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::System::Console::{
-            GetConsoleMode, GetStdHandle, CONSOLE_MODE, STD_OUTPUT_HANDLE,
+            GetConsoleMode, GetStdHandle, STD_OUTPUT_HANDLE,
         };
-        let mut mode = CONSOLE_MODE(0);
+        let mut mode: u32 = 0;
         GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mut mode) != 0
     }
 }
@@ -621,8 +621,10 @@ pub fn local_hms(epoch_secs: i64) -> (i32, i32, i32) {
     }
     #[cfg(windows)]
     unsafe {
-        use windows_sys::Win32::Foundation::{FileTimeToSystemTime, FILETIME, SYSTEMTIME};
-        use windows_sys::Win32::System::Time::SystemTimeToTzSpecificLocalTime;
+        use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+        use windows_sys::Win32::System::Time::{
+            FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime,
+        };
         // FILETIME counts 100-ns ticks since 1601-01-01.
         let ticks = (epoch_secs as i64 + 11_644_473_600) * 10_000_000;
         let ft = FILETIME {
@@ -634,7 +636,7 @@ pub fn local_hms(epoch_secs: i64) -> (i32, i32, i32) {
             return (0, 0, 0);
         }
         let mut local: SYSTEMTIME = std::mem::zeroed();
-        if SystemTimeToTzSpecificLocalTime(None, &utc, &mut local) == 0 {
+        if SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) == 0 {
             return (
                 utc.wHour as i32,
                 utc.wMinute as i32,
