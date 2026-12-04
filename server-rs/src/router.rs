@@ -17,8 +17,8 @@ use crate::util::{
     bytes_to_hex, csprng_bytes, http_date, json_str, parse_http_date, to_lower_ascii, trim_ascii,
 };
 use crate::vfs::{ErrorCode, FileEntry, SafeVfs, VfsError};
+use crate::plat::RawFd;
 use std::collections::{HashMap, VecDeque};
-use std::os::unix::io::RawFd;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};

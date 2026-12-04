@@ -5,12 +5,12 @@
 use crate::config::{ServerConfig, APP_NAME, APP_VERSION};
 use crate::logger::Logger;
 use crate::netutil;
+use crate::plat::{self, PollSlot, RawFd, WakeChannel, WakeSignal};
 use crate::router::Router;
 use crate::util::{http_date_now, to_lower_ascii, trim_ascii};
 use crate::vfs::{ErrorCode, VfsError};
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
-use std::os::unix::io::RawFd;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -181,109 +181,21 @@ impl ServerStats {
 // ---------------------------------------------------------------------------
 
 fn errno() -> i32 {
-    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+    plat::last_socket_error()
 }
 
-/// MSG_NOSIGNAL where the platform spells it; elsewhere 0 — SIGPIPE is
-/// blocked process-wide before any thread spawns (see main), which is
-/// the same protection the C++ macOS build relied on.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-const SEND_FLAGS: libc::c_int = libc::MSG_NOSIGNAL;
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-const SEND_FLAGS: libc::c_int = 0;
-
-/// accept(2) with close-on-exec on the new socket: accept4 on
-/// Linux/Android, accept + fcntl on macOS (which has no accept4).
-fn accept_cloexec(listener: RawFd) -> RawFd {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    unsafe {
-        libc::accept4(
-            listener,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            libc::SOCK_CLOEXEC,
-        )
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    unsafe {
-        let fd = libc::accept(listener, std::ptr::null_mut(), std::ptr::null_mut());
-        if fd >= 0 {
-            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
-        }
-        fd
-    }
-}
-
-/// pipe2(O_NONBLOCK|O_CLOEXEC) on Linux/Android; pipe + fcntl on macOS.
-fn make_wake_pipe(fds: &mut [RawFd; 2]) -> i32 {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    unsafe {
-        libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC)
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    unsafe {
-        let rc = libc::pipe(fds.as_mut_ptr());
-        if rc == 0 {
-            for &fd in fds.iter() {
-                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
-                let fl = libc::fcntl(fd, libc::F_GETFL);
-                if fl >= 0 {
-                    libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
-                }
-            }
-        }
-        rc
-    }
-}
-
-/// sendfile(2) with the platform's argument order. Linux/Android:
-/// sendfile(out=socket, in=file, &offset, count). macOS reverses the
-/// fds and reports the byte count through an in/out length parameter;
-/// bytes moved alongside an error still count as progress, as on Linux.
-fn send_file_range(socket: RawFd, file: RawFd, offset: &mut u64, count: usize) -> i64 {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    unsafe {
-        libc::sendfile(socket, file, offset as *mut u64 as *mut libc::off_t, count) as i64
-    }
-    #[cfg(target_os = "macos")]
-    unsafe {
-        let mut len = count as libc::off_t;
-        let rc = libc::sendfile(
-            file,
-            socket,
-            *offset as libc::off_t,
-            &mut len,
-            std::ptr::null_mut(),
-            0,
-        );
-        if len > 0 {
-            *offset += len as u64;
-            len as i64
-        } else if rc != 0 {
-            -1
-        } else {
-            0
-        }
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
-    {
-        let _ = (socket, file, offset, count);
-        -1
-    }
-}
-
-/// poll(POLLIN, timeout) then a single recv.
+/// poll(readable, timeout) then a single recv — the platform seam
+/// supplies poll(2)/WSAPoll and the socket read itself.
 /// Ok(n) with n==0 = clean EOF; Err(Timeout) on poll timeout / EAGAIN.
 pub fn recv_some_timeout(fd: RawFd, buf: &mut [u8], timeout_ms: i32) -> Result<usize, VfsError> {
     loop {
-        let mut pfd = libc::pollfd {
+        let mut slots = [PollSlot {
             fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+            ..Default::default()
+        }];
+        let rc = plat::poll_slots(&mut slots, timeout_ms);
         if rc < 0 {
-            if errno() == libc::EINTR {
+            if errno() == plat::ERR_INTR {
                 continue;
             }
             return Err(VfsError {
@@ -297,14 +209,7 @@ pub fn recv_some_timeout(fd: RawFd, buf: &mut [u8], timeout_ms: i32) -> Result<u
                 message: "recv timed out".to_string(),
             });
         }
-        let n = unsafe {
-            libc::recv(
-                fd,
-                buf.as_mut_ptr() as *mut libc::c_void,
-                buf.len(),
-                0,
-            )
-        };
+        let n = plat::socket_recv(fd, buf);
         if n > 0 {
             return Ok(n as usize);
         }
@@ -312,10 +217,10 @@ pub fn recv_some_timeout(fd: RawFd, buf: &mut [u8], timeout_ms: i32) -> Result<u
             return Ok(0);
         }
         let e = errno();
-        if e == libc::EINTR {
+        if e == plat::ERR_INTR {
             continue;
         }
-        if e == libc::EAGAIN || e == libc::EWOULDBLOCK {
+        if e == plat::ERR_AGAIN || e == plat::ERR_WOULDBLOCK {
             return Err(VfsError {
                 code: ErrorCode::Timeout,
                 message: "recv would block".to_string(),
@@ -331,19 +236,12 @@ pub fn recv_some_timeout(fd: RawFd, buf: &mut [u8], timeout_ms: i32) -> Result<u
 pub fn send_all(fd: RawFd, data: &[u8]) -> Result<(), VfsError> {
     let mut offset = 0usize;
     while offset < data.len() {
-        let n = unsafe {
-            libc::send(
-                fd,
-                data[offset..].as_ptr() as *const libc::c_void,
-                data.len() - offset,
-                SEND_FLAGS,
-            )
-        };
+        let n = plat::socket_send(fd, &data[offset..]);
         if n > 0 {
             offset += n as usize;
-        } else if n < 0 && errno() == libc::EINTR {
+        } else if n < 0 && errno() == plat::ERR_INTR {
             continue;
-        } else if n < 0 && (errno() == libc::EAGAIN || errno() == libc::EWOULDBLOCK) {
+        } else if n < 0 && (errno() == plat::ERR_AGAIN || errno() == plat::ERR_WOULDBLOCK) {
             return Err(VfsError {
                 code: ErrorCode::Timeout,
                 message: "send timed out".to_string(),
@@ -850,11 +748,10 @@ pub struct HttpServer {
     router: Arc<Router>,
     logger: Arc<Logger>,
     stats: Arc<ServerStats>,
-    listener_fd: RawFd,
+    listener_fd: RawFd, // plat::INVALID_FD until start()
     running: Arc<AtomicBool>,
     queue: Arc<(Mutex<Queue>, Condvar)>,
-    wake_read: RawFd,
-    wake_write: RawFd,
+    wake: WakeChannel,
     workers: Vec<std::thread::JoinHandle<()>>,
 }
 
@@ -885,8 +782,7 @@ impl HttpServer {
                 }),
                 Condvar::new(),
             )),
-            wake_read: -1,
-            wake_write: -1,
+            wake: WakeChannel::empty(),
             workers: Vec::new(),
         }
     }
@@ -907,17 +803,18 @@ impl HttpServer {
             });
         }
         let listener = netutil::create_tcp_listener(&self.cfg.bind_host, self.cfg.port)?;
-        let mut fds = [0 as RawFd; 2];
-        if make_wake_pipe(&mut fds) != 0 {
-            unsafe { libc::close(listener) };
-            return Err(VfsError {
-                code: ErrorCode::IoError,
-                message: "Unable to create the stop wake channel".to_string(),
-            });
-        }
+        let wake = match WakeChannel::create() {
+            Some(w) => w,
+            None => {
+                plat::close_socket(listener);
+                return Err(VfsError {
+                    code: ErrorCode::IoError,
+                    message: "Unable to create the stop wake channel".to_string(),
+                });
+            }
+        };
         self.listener_fd = listener;
-        self.wake_read = fds[0];
-        self.wake_write = fds[1];
+        self.wake = wake;
         self.running.store(true, Ordering::Release);
         let n_workers = self.cfg.worker_threads;
         for _ in 0..n_workers {
@@ -935,10 +832,7 @@ impl HttpServer {
 
     pub fn stop(&self) {
         self.running.store(false, Ordering::Release);
-        if self.wake_write >= 0 {
-            let b = [1u8; 1];
-            unsafe { libc::write(self.wake_write, b.as_ptr() as *const libc::c_void, 1) };
-        }
+        self.wake.signal();
     }
 
     /// A clonable stop handle: lets an owner thread run() the server while
@@ -946,8 +840,14 @@ impl HttpServer {
     pub fn stop_handle(&self) -> ServerStopHandle {
         ServerStopHandle {
             running: self.running.clone(),
-            wake_write: self.wake_write,
+            wake: self.wake.signal_handle(),
         }
+    }
+
+    /// The wake-channel signal end, for platform shutdown sources that
+    /// live outside the server (the Windows console control handler).
+    pub fn wake_signal(&self) -> WakeSignal {
+        self.wake.signal_handle()
     }
 
     pub fn run(&mut self, signal_fd: RawFd) {
@@ -967,50 +867,45 @@ impl HttpServer {
             cv.notify_all();
             // Close still-queued sockets without serving them.
             while let Some(p) = q.items.pop_front() {
-                unsafe { libc::close(p.fd) };
+                plat::close_socket(p.fd);
             }
         }
         for w in self.workers.drain(..) {
             let _ = w.join();
         }
-        if self.listener_fd >= 0 {
-            unsafe { libc::close(self.listener_fd) };
-            self.listener_fd = -1;
+        if self.listener_fd != plat::INVALID_FD {
+            plat::close_socket(self.listener_fd);
+            self.listener_fd = plat::INVALID_FD;
         }
-        if self.wake_read >= 0 {
-            unsafe { libc::close(self.wake_read) };
-            self.wake_read = -1;
-        }
-        if self.wake_write >= 0 {
-            unsafe { libc::close(self.wake_write) };
-            self.wake_write = -1;
-        }
+        self.wake.close();
     }
 
     fn accept_loop(&self, signal_fd: RawFd) {
         let mut queue_full_reports: u64 = 0;
         while self.running.load(Ordering::Acquire) {
-            let mut pfds = [
-                libc::pollfd {
+            // Slot order is fixed: [listener, wake, signal?]. The
+            // signal slot exists only on Unix (signalfd / sigwait
+            // self-pipe); on Windows the console handler signals the
+            // wake channel instead, so signal_fd is INVALID_FD there.
+            let mut slots = vec![
+                PollSlot {
                     fd: self.listener_fd,
-                    events: libc::POLLIN,
-                    revents: 0,
+                    ..Default::default()
                 },
-                libc::pollfd {
-                    fd: self.wake_read,
-                    events: libc::POLLIN,
-                    revents: 0,
-                },
-                libc::pollfd {
-                    fd: signal_fd,
-                    events: libc::POLLIN,
-                    revents: 0,
+                PollSlot {
+                    fd: self.wake.read_fd(),
+                    ..Default::default()
                 },
             ];
-            let nfds = if signal_fd >= 0 { 3 } else { 2 };
-            let rc = unsafe { libc::poll(pfds.as_mut_ptr(), nfds, 1000) };
+            if signal_fd != plat::INVALID_FD {
+                slots.push(PollSlot {
+                    fd: signal_fd,
+                    ..Default::default()
+                });
+            }
+            let rc = plat::poll_slots(&mut slots, 1000);
             if rc < 0 {
-                if errno() == libc::EINTR {
+                if errno() == plat::ERR_INTR {
                     continue;
                 }
                 self.logger
@@ -1020,15 +915,18 @@ impl HttpServer {
             if rc == 0 {
                 continue;
             }
-            if signal_fd >= 0 && pfds[2].revents & libc::POLLIN != 0 {
-                let mut buf = [0u8; 8];
-                unsafe {
-                    libc::read(
-                        signal_fd,
-                        buf.as_mut_ptr() as *mut libc::c_void,
-                        8,
-                    )
-                };
+            if signal_fd != plat::INVALID_FD && slots[2].readable {
+                #[cfg(unix)]
+                {
+                    let mut buf = [0u8; 8];
+                    unsafe {
+                        libc::read(
+                            signal_fd,
+                            buf.as_mut_ptr() as *mut libc::c_void,
+                            8,
+                        )
+                    };
+                }
                 self.logger.log(
                     crate::config::LogLevel::Info,
                     "LIFE",
@@ -1036,14 +934,11 @@ impl HttpServer {
                 );
                 break;
             }
-            if pfds[1].revents & libc::POLLIN != 0 {
-                let mut buf = [0u8; 64];
-                unsafe {
-                    libc::read(self.wake_read, buf.as_mut_ptr() as *mut libc::c_void, 64)
-                };
+            if slots[1].readable {
+                self.wake.drain();
                 break;
             }
-            if pfds[0].revents & (libc::POLLERR | libc::POLLHUP) != 0 {
+            if slots[0].error || slots[0].hangup {
                 self.logger.log(
                     crate::config::LogLevel::Error,
                     "NET",
@@ -1051,15 +946,15 @@ impl HttpServer {
                 );
                 break;
             }
-            if pfds[0].revents & libc::POLLIN != 0 {
+            if slots[0].readable {
                 for _ in 0..32 {
-                    let client = accept_cloexec(self.listener_fd);
-                    if client < 0 {
+                    let client = plat::accept_socket(self.listener_fd);
+                    if client == plat::INVALID_FD {
                         let e = errno();
-                        if e == libc::EINTR {
+                        if e == plat::ERR_INTR {
                             continue;
                         }
-                        if e == libc::EMFILE || e == libc::ENFILE {
+                        if e == plat::ERR_EMFILE || e == plat::ERR_ENFILE {
                             queue_full_reports += 1;
                             if queue_full_reports % 100 == 1 {
                                 self.logger.log(
@@ -1068,7 +963,7 @@ impl HttpServer {
                                     "file descriptor limit reached; refusing connections",
                                 );
                             }
-                        } else if e != libc::EAGAIN && e != libc::EWOULDBLOCK {
+                        } else if e != plat::ERR_AGAIN && e != plat::ERR_WOULDBLOCK {
                             self.logger
                                 .log(crate::config::LogLevel::Warn, "NET", "accept failed");
                         }
@@ -1095,7 +990,7 @@ impl HttpServer {
                 body
             );
             let _ = send_all(fd, response.as_bytes());
-            unsafe { libc::close(fd) };
+            plat::close_socket(fd);
             return;
         }
         q.items.push_back(PendingClient { fd, ip });
@@ -1106,16 +1001,13 @@ impl HttpServer {
 #[derive(Clone)]
 pub struct ServerStopHandle {
     running: Arc<AtomicBool>,
-    wake_write: RawFd,
+    wake: WakeSignal,
 }
 
 impl ServerStopHandle {
     pub fn stop(&self) {
         self.running.store(false, Ordering::Release);
-        if self.wake_write >= 0 {
-            let b = [1u8; 1];
-            unsafe { libc::write(self.wake_write, b.as_ptr() as *const libc::c_void, 1) };
-        }
+        self.wake.signal();
     }
 }
 
@@ -1145,7 +1037,7 @@ fn worker_loop(
             None => return,
         };
         handle_connection(pending.fd, &pending.ip, &running, &router, &logger, &stats);
-        unsafe { libc::close(pending.fd) };
+        plat::close_socket(pending.fd);
     }
 }
 
@@ -1208,9 +1100,9 @@ fn handle_connection(
             latency_ms,
             &res.log_detail.clone(),
         );
-        if res.is_file && res.file_fd >= 0 {
-            unsafe { libc::close(res.file_fd) };
-            res.file_fd = -1;
+        if res.is_file && res.file_fd != plat::INVALID_FD {
+            plat::close_file(res.file_fd);
+            res.file_fd = plat::INVALID_FD;
         }
         if !sent || !keep_alive {
             break;
@@ -1323,11 +1215,11 @@ fn write_response(fd: RawFd, res: &mut HttpResponse, keep_alive: bool, stats: &S
                 return false;
             }
             let chunk = remaining.min(1u64 << 30);
-            let n = send_file_range(fd, res.file_fd, &mut offset, chunk as usize);
+            let n = plat::send_file_range(fd, res.file_fd, &mut offset, chunk as usize);
             if n > 0 {
                 remaining -= n as u64;
                 sent_bytes += n as u64;
-            } else if n < 0 && errno() == libc::EINTR {
+            } else if n < 0 && errno() == plat::ERR_INTR {
                 continue;
             } else {
                 return false;

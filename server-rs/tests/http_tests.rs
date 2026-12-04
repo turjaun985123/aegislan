@@ -9,18 +9,19 @@ use aegislan_rs::http::{
     HttpServer, ServerStats,
 };
 use aegislan_rs::logger::Logger;
+use aegislan_rs::plat::RawFd;
 use aegislan_rs::router::Router;
 use aegislan_rs::vfs::SafeVfs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::os::unix::io::RawFd;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
-// Parser tests over a socketpair
+// Parser tests over a socketpair (Unix) / loopback pair (Windows)
 // ---------------------------------------------------------------------------
 
+#[cfg(unix)]
 fn socketpair_with(bytes: &[u8]) -> RawFd {
     let mut fds = [0 as RawFd; 2];
     let rc = unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, fds.as_mut_ptr()) };
@@ -37,6 +38,25 @@ fn socketpair_with(bytes: &[u8]) -> RawFd {
     fds[0]
 }
 
+/// Windows has no socketpair: a loopback TCP pair stands in. The
+/// writer stream is leaked (not closed) so its raw socket stays open
+/// for the life of the test, mirroring the leaked write-end fd on
+/// Unix; shutdown(Write) gives the reader its EOF.
+#[cfg(windows)]
+fn socketpair_with(bytes: &[u8]) -> RawFd {
+    use std::io::Write as _;
+    use std::net::TcpListener;
+    use std::os::windows::io::IntoRawSocket;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut writer = TcpStream::connect(addr).unwrap();
+    let (reader, _) = listener.accept().unwrap();
+    writer.write_all(bytes).unwrap();
+    writer.shutdown(std::net::Shutdown::Write).unwrap();
+    std::mem::forget(writer);
+    reader.into_raw_socket() as RawFd
+}
+
 #[test]
 fn parser_basic_request() {
     let fd = socketpair_with(b"GET /api/list?path=%2F HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Test:  a b \r\n\r\n");
@@ -47,7 +67,7 @@ fn parser_basic_request() {
     assert_eq!(req.version, "HTTP/1.1");
     assert!(req.keep_alive);
     assert_eq!(req.header("x-test"), Some("a b"));
-    unsafe { libc::close(fd) };
+    aegislan_rs::plat::close_socket(fd);
 }
 
 #[test]
@@ -55,11 +75,11 @@ fn parser_http10_and_connection_close() {
     let fd = socketpair_with(b"GET / HTTP/1.0\r\nHost: x\r\n\r\n");
     let req = read_http_request_head(fd, 5000).unwrap().unwrap();
     assert!(!req.keep_alive);
-    unsafe { libc::close(fd) };
+    aegislan_rs::plat::close_socket(fd);
     let fd = socketpair_with(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: keep-alive, close\r\n\r\n");
     let req = read_http_request_head(fd, 5000).unwrap().unwrap();
     assert!(!req.keep_alive, "close substring wins");
-    unsafe { libc::close(fd) };
+    aegislan_rs::plat::close_socket(fd);
 }
 
 #[test]
@@ -74,7 +94,7 @@ fn parser_rejects_bad_version_and_target() {
         let fd = socketpair_with(raw);
         let res = read_http_request_head(fd, 5000);
         assert!(res.is_err(), "input {raw:?} must fail");
-        unsafe { libc::close(fd) };
+        aegislan_rs::plat::close_socket(fd);
     }
 }
 
@@ -86,18 +106,18 @@ fn parser_header_merge_and_content_length_rules() {
     let req = read_http_request_head(fd, 5000).unwrap().unwrap();
     assert_eq!(req.header("x-m"), Some("1, 2"));
     assert_eq!(req.content_length, 5);
-    unsafe { libc::close(fd) };
+    aegislan_rs::plat::close_socket(fd);
 
     let fd = socketpair_with(
         b"POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n",
     );
     assert!(read_http_request_head(fd, 5000).is_err());
-    unsafe { libc::close(fd) };
+    aegislan_rs::plat::close_socket(fd);
 
     let fd = socketpair_with(b"POST /x HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n");
     let err = read_http_request_head(fd, 5000).err().unwrap();
     assert_eq!(err.message, "Transfer-Encoding not supported");
-    unsafe { libc::close(fd) };
+    aegislan_rs::plat::close_socket(fd);
 }
 
 #[test]
@@ -105,7 +125,7 @@ fn parser_leftover_body_captured() {
     let fd = socketpair_with(b"POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nBODY");
     let req = read_http_request_head(fd, 5000).unwrap().unwrap();
     assert_eq!(req.leftover_body, b"BODY".to_vec());
-    unsafe { libc::close(fd) };
+    aegislan_rs::plat::close_socket(fd);
 }
 
 #[test]

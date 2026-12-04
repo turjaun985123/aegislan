@@ -319,10 +319,41 @@ jobs:
         working-directory: server-rs
         run: cargo test --release
 
+      - name: Windows VFS escape tests (confinement evidence)
+        working-directory: server-rs
+        run: cargo test --release --test vfs_windows_tests -- --nocapture
+
       - name: Smoke check (the exe actually runs)
         run: |
           server-rs\target\release\aegislan.exe --version
           Get-Item server-rs\target\release\aegislan.exe | Select-Object Length
+
+      - name: Verify PE32+ x86-64 binary
+        run: |
+          $path = "server-rs\target\release\aegislan.exe"
+          $fs = [System.IO.File]::OpenRead($path)
+          try {
+            $br = New-Object System.IO.BinaryReader($fs)
+            $fs.Seek(0x3C, [System.IO.SeekOrigin]::Begin) | Out-Null
+            $peOff = $br.ReadInt32()
+            $fs.Seek($peOff, [System.IO.SeekOrigin]::Begin) | Out-Null
+            $sig = $br.ReadUInt32()
+            if ($sig -ne 0x00004550) { throw "missing PE signature" }
+            $machine = $br.ReadUInt16()
+            if ($machine -ne 0x8664) { throw ("unexpected machine type 0x{0:X4}" -f $machine) }
+            $fs.Seek($peOff + 24, [System.IO.SeekOrigin]::Begin) | Out-Null
+            $magic = $br.ReadUInt16()
+            if ($magic -ne 0x20B) { throw ("unexpected optional-header magic 0x{0:X4}" -f $magic) }
+            Write-Host "PE32+ x86-64 confirmed (machine 0x8664, PE32+ magic 0x20B)"
+          } finally { $fs.Close() }
+
+      - name: Integration probe (black-box harness against the Windows binary)
+        shell: bash
+        env:
+          MSYS: winsymlinks:nativestrict
+        run: |
+          export AEGISLAN_BIN="$(cygpath -w "$PWD/server-rs/target/release/aegislan.exe")"
+          timeout 1200 bash legacy-cpp/tests/integration.sh
 
       - name: Package binary
         run: |

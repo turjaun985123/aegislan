@@ -86,13 +86,9 @@ fn status_ansi_color(status: u16) -> &'static str {
 fn timestamps(ms: i64) -> (String, String) {
     let secs = ms.div_euclid(1000);
     let millis = ms.rem_euclid(1000);
-    // Local offset via libc localtime_r.
-    let local = unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        let t = secs as libc::time_t;
-        libc::localtime_r(&t, &mut tm);
-        (tm.tm_hour, tm.tm_min, tm.tm_sec)
-    };
+    // Local wall-clock time via the platform seam (localtime_r on
+    // Unix, FILETIME + TZ conversion on Windows).
+    let local = crate::plat::local_hms(secs);
     let human = format!(
         "{:02}:{:02}:{:02}.{:03}",
         local.0, local.1, local.2, millis

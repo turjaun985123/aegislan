@@ -132,11 +132,16 @@ except #38/#39/#40 which are verified by format-level parity review
    cfg-gated macOS/Android equivalents (errno cell, renameatx_np,
    F_FULLFSYNC, accept/pipe/socket flag shims, BSD sendfile, sigwait
    self-pipe), so the same sources build for Linux x86_64/arm64,
-   macOS arm64 and Android-NDK arm64. **Windows has no Rust backend**:
-   the VFS/socket/signal layers are POSIX-only, and a Windows backend
-   must reproduce the archived C++ backend's handle-relative
-   confinement invariants before it can ship (see
-   `docs/MIGRATION-v2.3.0.md`).
+   macOS arm64 and Android-NDK arm64. **Windows backend (v2.3.0):**
+   `src/plat.rs` carries the Winsock seam (WSAPoll, loopback wake
+   pair, ReadFile+send streaming, BCryptGenRandom via `getrandom`),
+   `src/vfs/backend_win.rs` reproduces the archived C++ backend's NT
+   handle-relative confinement (per-component reparse checks —
+   symlink and junction escapes are created for real and refused by
+   `tests/vfs_windows_tests.rs` on the Windows CI runner), and
+   `netutil.rs` enumerates interfaces via GetAdaptersAddresses. The
+   one carried-over semantic delta: NTFS name matching follows the
+   volume's case rules instead of POSIX case sensitivity.
 4. API.md discrepancies resolved in the code's favour (same as C++):
    preview cap 256 KiB (not 512), pair-payload cap 130 bytes (not 134),
    /api/logs oldest-first (not newest-first), version 2.3.0.

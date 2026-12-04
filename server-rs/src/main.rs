@@ -14,6 +14,7 @@ use aegislan_rs::discovery::DiscoveryService;
 use aegislan_rs::http::{HttpServer, ServerStats};
 use aegislan_rs::logger::Logger;
 use aegislan_rs::netutil::LanInterface;
+use aegislan_rs::plat::{self, RawFd};
 use aegislan_rs::qr::QrCode;
 use aegislan_rs::router::Router;
 use aegislan_rs::util;
@@ -340,11 +341,16 @@ fn print_startup_card(
 }
 
 fn stdout_is_tty() -> bool {
-    unsafe { libc::isatty(libc::STDOUT_FILENO) != 0 }
+    plat::stdout_is_tty()
 }
 
 fn real_main() -> i32 {
-    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+    // Unix only: writes to a closed socket must fail with EPIPE,
+    // never kill the process (Windows has no SIGPIPE at all).
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN)
+    };
 
     let args: Vec<String> = std::env::args().collect();
     let cfg = match parse_cli_args(&args) {
@@ -373,6 +379,9 @@ fn real_main() -> i32 {
 
     // Block SIGINT/SIGTERM/SIGPIPE in the main thread BEFORE any worker
     // thread is spawned, so termination is delivered only via signalfd.
+    // Windows has no POSIX signals: Ctrl+C / console close arrive via
+    // the console control handler instead (installed after start()).
+    #[cfg(unix)]
     unsafe {
         let mut mask: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut mask);
@@ -599,15 +608,24 @@ fn real_main() -> i32 {
         );
     }
 
-    // Signal fd from the mask installed above.
+    // Signal fd from the mask installed above (Unix). On Windows there
+    // is no signal fd: the console control handler signals the
+    // server's wake channel directly, which is the same stop path
+    // stop() uses.
     let signal_fd = make_signal_fd();
-    if signal_fd < 0 {
+    #[cfg(unix)]
+    if signal_fd == plat::INVALID_FD {
         eprintln!("{} {}", paint.red("error: "), "unable to create signalfd");
         return 1;
     }
+    #[cfg(windows)]
+    plat::install_console_wake(server.wake_signal());
 
     server.run(signal_fd);
-    unsafe { libc::close(signal_fd) };
+    #[cfg(unix)]
+    unsafe {
+        libc::close(signal_fd)
+    };
     if let Some(d) = discovery.as_mut() {
         d.stop();
     }
@@ -658,7 +676,7 @@ fn real_main() -> i32 {
 /// in the signalfd mask on Linux; on macOS it stays blocked and is
 /// simply never delivered, which is all the server needs.)
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn make_signal_fd() -> i32 {
+fn make_signal_fd() -> RawFd {
     unsafe {
         let mut mask: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut mask);
@@ -668,8 +686,14 @@ fn make_signal_fd() -> i32 {
         libc::signalfd(-1, &mask, libc::SFD_CLOEXEC)
     }
 }
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn make_signal_fd() -> i32 {
+#[cfg(windows)]
+fn make_signal_fd() -> RawFd {
+    // No signal fd on Windows — see the console-handler wiring in
+    // real_main; run() treats INVALID_FD as "no signal slot".
+    plat::INVALID_FD
+}
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+fn make_signal_fd() -> RawFd {
     let mut fds = [0i32; 2];
     if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
         return -1;

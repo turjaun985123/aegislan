@@ -15,6 +15,21 @@ sha2 = "0.10"
 libc = "0.2"
 qrcode = "0.14"
 
+# Windows-only FFI surface (Winsock2, IP Helper, console, Win32 file
+# calls). The NT handle-relative VFS layer is hand-declared in
+# vfs/backend_win.rs, mirroring the archived C++ backend.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+] }
+
 [profile.release]
 opt-level = 3
 lto = true

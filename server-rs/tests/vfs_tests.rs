@@ -1,10 +1,13 @@
 //! VFS ports of the C++ safe_vfs test substance: traversal + symlink
 //! confinement, hidden/staging rules, upload staging + 409 collision,
 //! rename no-replace, two-phase delete, census, staging sweep, MIME.
+//! Cross-platform: on Windows the symlink cases run against the NT
+//! handle-relative backend (reparse points are refused there too);
+//! creation is hard-asserted so a privilege failure can never pass
+//! silently as a skip.
 
 use aegislan_rs::vfs::{ErrorCode, SafeVfs};
 use std::fs;
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 fn temp_vault(tag: &str) -> PathBuf {
@@ -17,6 +20,56 @@ fn temp_vault(tag: &str) -> PathBuf {
     fs::create_dir_all(&dir).unwrap();
     dir
 }
+
+/// A file outside any vault, for escape links to point at.
+fn outside_file(tag: &str) -> PathBuf {
+    let p = std::env::temp_dir().join(format!(
+        "aegislan-rs-outside-{}-{}.txt",
+        std::process::id(),
+        tag
+    ));
+    fs::write(&p, b"outside").unwrap();
+    p
+}
+
+/// A directory outside any vault, for escape dir-links to point at.
+fn outside_dir(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!(
+        "aegislan-rs-outdir-{}-{}",
+        std::process::id(),
+        tag
+    ));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("secret.txt"), b"outside").unwrap();
+    d
+}
+
+#[cfg(unix)]
+fn make_file_link(target: &Path, link: &Path) {
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+#[cfg(windows)]
+fn make_file_link(target: &Path, link: &Path) {
+    std::os::windows::fs::symlink_file(target, link).unwrap();
+}
+#[cfg(unix)]
+fn make_dir_link(target: &Path, link: &Path) {
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+#[cfg(windows)]
+fn make_dir_link(target: &Path, link: &Path) {
+    std::os::windows::fs::symlink_dir(target, link).unwrap();
+}
+
+/// Expected code when a symlink is an intermediate path component:
+/// Linux openat2/O_NOFOLLOW yields ENOTDIR (mapped NotDirectory);
+/// the NT backend checks the reparse tag on every component and
+/// reports SymlinkBlocked. Both refuse — only the code differs.
+#[cfg(unix)]
+const INTERMEDIATE_LINK_CODE: ErrorCode = ErrorCode::NotDirectory;
+#[cfg(windows)]
+const INTERMEDIATE_LINK_CODE: ErrorCode = ErrorCode::SymlinkBlocked;
 
 fn vfs(root: &Path) -> SafeVfs {
     SafeVfs::create(root, false).expect("vfs")
@@ -68,11 +121,13 @@ fn backslash_and_control_blocked() {
 #[test]
 fn symlink_escape_blocked_everywhere() {
     let root = temp_vault("symlink");
+    let outside = outside_file("symlink");
+    let outdir = outside_dir("symlink");
     fs::write(root.join("real.txt"), b"real").unwrap();
-    symlink("/etc/passwd", root.join("escape")).unwrap();
+    make_file_link(&outside, &root.join("escape"));
     fs::create_dir(root.join("sub")).unwrap();
-    symlink("/etc", root.join("sub/dirlink")).unwrap();
-    symlink("real.txt", root.join("filelink")).unwrap();
+    make_dir_link(&outdir, &root.join("sub/dirlink"));
+    make_file_link(Path::new("real.txt"), &root.join("filelink"));
     let v = vfs(&root);
     // Final-component symlink (file and dir forms).
     assert_eq!(
@@ -83,18 +138,16 @@ fn symlink_escape_blocked_everywhere() {
         v.open_file_for_read("/filelink").err().unwrap().code,
         ErrorCode::SymlinkBlocked
     );
-    // Symlink as an intermediate directory component: refused, exactly
-    // like the C++. (Linux returns ENOTDIR, not ELOOP, for
-    // O_NOFOLLOW|O_DIRECTORY on a symlink, and the shared errno map turns
-    // that into NotDirectory — the C++ behaves identically; its own tests
-    // assert only the refusal for this case.)
+    // Symlink as an intermediate directory component: refused on
+    // every platform (the error code differs — see
+    // INTERMEDIATE_LINK_CODE).
     assert_eq!(
-        v.open_file_for_read("/sub/dirlink/passwd").err().unwrap().code,
-        ErrorCode::NotDirectory
+        v.open_file_for_read("/sub/dirlink/secret.txt").err().unwrap().code,
+        INTERMEDIATE_LINK_CODE
     );
     assert_eq!(
         v.list_directory("/sub/dirlink").err().unwrap().code,
-        ErrorCode::NotDirectory
+        INTERMEDIATE_LINK_CODE
     );
     // Listings hide symlinks entirely.
     let entries = v.list_directory("/").unwrap();
@@ -222,9 +275,10 @@ fn mkdir_rename_delete() {
 #[test]
 fn delete_tree_with_symlink_refused_atomically() {
     let root = temp_vault("deltree");
+    let outside = outside_file("deltree");
     fs::create_dir_all(root.join("tree/inner")).unwrap();
     fs::write(root.join("tree/inner/keep.txt"), b"keep").unwrap();
-    symlink("/etc/passwd", root.join("tree/inner/bad")).unwrap();
+    make_file_link(&outside, &root.join("tree/inner/bad"));
     let v = vfs(&root);
     assert_eq!(
         v.delete_entry("/tree").err().unwrap().code,
@@ -243,7 +297,8 @@ fn census_counts_and_truncation() {
         fs::write(root.join(format!("f{i}.txt")), b"x").unwrap();
     }
     fs::write(root.join("d1/inner.txt"), b"yy").unwrap();
-    symlink("/etc/passwd", root.join("link")).unwrap();
+    let outside = outside_file("census");
+    make_file_link(&outside, &root.join("link"));
     let v = vfs(&root);
     let sum = v.compute_summary(10000);
     assert_eq!(sum.files, 11);
@@ -328,8 +383,16 @@ fn root_must_exist_and_be_dir() {
     let link = root.join("rootlink");
     let real = root.join("realroot");
     fs::create_dir(&real).unwrap();
-    symlink(&real, &link).unwrap();
+    make_dir_link(&real, &link);
     let v = SafeVfs::create(&link, false).unwrap();
-    assert_eq!(v.root_path(), real.canonicalize().unwrap().to_string_lossy());
+    let canon = real.canonicalize().unwrap().to_string_lossy().into_owned();
+    // The stored display path strips the Windows verbatim prefix.
+    #[cfg(windows)]
+    let canon = canon
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .or_else(|| canon.strip_prefix(r"\\?\").map(|s| s.to_string()))
+        .unwrap_or(canon);
+    assert_eq!(v.root_path(), canon);
     let _ = fs::remove_dir_all(&root);
 }

@@ -198,36 +198,36 @@ skips staging files younger than a minute, so it cannot delete a live
 upload's staging file). `/api/info` reports `summary_pending` until the
 first census lands instead of blocking on the walk.
 
-## Windows port (v2.2.0, C++ — archived)
+## Windows port
 
-> This section describes the **C++** server's Windows backend, which
-> shipped in v2.2.0–v2.2.3 and is archived with it under `legacy-cpp/`.
-> The Rust server has **no Windows backend yet**: its VFS, socket and
-> signal layers are POSIX-only (see `docs/MIGRATION-v2.3.0.md`). A Rust
-> Windows backend must reproduce the invariants below before a Windows
-> asset can ship from the Rust line.
+The Rust server builds and runs natively on Windows (MSVC, CI job
+**server-windows**) from the same sources — no fork. It reproduces
+the design of the C++ server's v2.2.0 Windows backend (archived under
+`legacy-cpp/`) behind the same two seams:
 
-The C++ server builds and runs natively on Windows (MinGW-w64 GCC, CI job
-**server-windows**) from the same sources — no fork. Everything
-platform-specific sits behind two seams:
-
-* `legacy-cpp/src/plat_compat.hpp` — sockets (`SOCKET` vs fd, `closesocket`,
-  WSAStartup, WSA error → errno mapping), `WSAPoll` vs `poll(2)`, a
-  pollable wake channel (POSIX pipe vs a loopback TCP socket pair, since
-  Win32 pipes cannot be polled with sockets), `pread` vs
-  `ReadFile`+`OVERLAPPED`, and `sendfile` vs a 64 KiB read+send streaming
-  loop on Windows (same offset/partial-send contract; `TransmitFile` was
-  deliberately not used in v1 — the loop is simpler to prove correct).
-* Per-module backends with identical headers: `safe_vfs.cpp` (POSIX) /
-  `safe_vfs_win.cpp` (Windows), `net_utils.cpp` / `net_utils_win.cpp`
-  (getifaddrs vs GetAdaptersAddresses, same primary-interface selection).
-  Shared VFS logic (validation, decoding, MIME) lives once in
-  `safe_vfs_common.cpp`.
+* `server-rs/src/plat.rs` — the platform seam (the counterpart of
+  `legacy-cpp/src/plat_compat.hpp`): a unified handle word (`RawFd`),
+  sockets (`SOCKET` vs fd, `closesocket`, WSAStartup, WSA error →
+  errno mapping), `WSAPoll` vs `poll(2)`, a pollable wake channel
+  (POSIX pipe vs a loopback TCP socket pair, since Win32 pipes cannot
+  be polled with sockets), `pread` vs `ReadFile`+`OVERLAPPED`, and
+  `sendfile` vs a 64 KiB read+send streaming loop on Windows (same
+  offset/partial-send contract; `TransmitFile` was deliberately not
+  used — the loop is simpler to prove correct).
+* Per-module backends behind cfg gates: `vfs/backend_unix.rs`
+  (openat/O_NOFOLLOW chain) / `vfs/backend_win.rs` (NT
+  handle-relative chain), and `netutil.rs` (getifaddrs vs
+  GetAdaptersAddresses, same primary-interface selection). Shared VFS
+  logic (validation, decoding, MIME, census) lives once in
+  `vfs.rs`. The NT entry points are declared locally and linked
+  against ntdll, exactly as the C++ backend declared them;
+  `windows-sys` covers the Win32 surface (Winsock, IpHelper,
+  console, file IO).
 
 ### Windows VFS invariants
 
-The Windows `safe_vfs` backend reproduces the pinned-root jail with the
-NT handle model instead of dirfd/openat:
+The Windows VFS backend (`vfs/backend_win.rs`) reproduces the
+pinned-root jail with the NT handle model instead of dirfd/openat:
 
 * the vault root is held open as a `HANDLE` for the object's lifetime;
 * every component is opened with `NtCreateFile` whose
@@ -237,9 +237,12 @@ NT handle model instead of dirfd/openat:
 * every open passes `FILE_OPEN_REPARSE_POINT` and the opened handle's
   `FileAttributeTagInformation` is checked, so symlinks and junctions are
   opened as themselves and refused (`SymlinkBlocked`), never followed —
-  the `O_NOFOLLOW` + `fstat` race profile, verified by the Windows unit
-  tests (outside-file symlink, directory symlink, and `mklink /J`
-  junction cases run on the Windows CI runner);
+  the `O_NOFOLLOW` + `fstat` race profile, verified by the Windows
+  tests in `server-rs/tests/vfs_windows_tests.rs` (outside-file
+  symlink, directory symlink, `mklink /J` junction — including as an
+  intermediate path component — delete-tree-with-junction, upload
+  onto a symlink target, and Bengali/Unicode filename round-trips,
+  all created for real and refused on the Windows CI runner);
 * rename is `NtSetInformationFile(FileRenameInformation)` relative to
   the parent handle with `ReplaceIfExists` carrying the caller's choice,
   so NOREPLACE stays atomic like `renameat2(RENAME_NOREPLACE)`; deletes
@@ -251,12 +254,14 @@ NT handle model instead of dirfd/openat:
   only — the ANSI codepage is never involved, so Bengali/Unicode names
   survive intact.
 
-CSPRNG on Windows is `BCryptGenRandom` with
-`BCRYPT_USE_SYSTEM_PREFERRED_RNG`, fail-closed exactly like the POSIX
-contract (any failure aborts PIN/token generation and startup). Shutdown
-is `SetConsoleCtrlHandler` → `HttpServer::stop()` → the wake channel, so
-Ctrl+C stops the server as cleanly as SIGINT/SIGTERM via signalfd do on
-POSIX.
+CSPRNG on Windows is `BCryptGenRandom` (via the `getrandom` crate),
+fail-closed exactly like the POSIX contract (any failure aborts
+PIN/token generation and startup). Shutdown is
+`SetConsoleCtrlHandler` → the wake channel → the accept loop, so
+Ctrl+C stops the server as cleanly as SIGINT/SIGTERM via signalfd do
+on POSIX. One documented semantic delta: name matching follows the
+volume's case rules (NTFS is normally case-insensitive), where Linux
+is case-sensitive; escape behaviour is identical.
 
 **Documented delta vs POSIX:** name matching follows the volume's case
 rules (NTFS is normally case-insensitive), where Linux is case-sensitive.

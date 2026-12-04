@@ -9,6 +9,7 @@ pub mod discovery;
 pub mod http;
 pub mod logger;
 pub mod netutil;
+pub mod plat;
 pub mod qr;
 pub mod router;
 pub mod util;
