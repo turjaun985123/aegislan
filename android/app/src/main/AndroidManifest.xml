@@ -9,6 +9,14 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- In-app hosting (v2.4.0): the HostingService keeps the built-in
+         server alive while the UI is away. FOREGROUND_SERVICE_DATA_SYNC
+         is the API 34+ per-type permission for the dataSync type. The
+         wake lock lets the hosted server answer connections with the
+         screen off; it is held only while hosting. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Legacy public-Downloads writes for the Download/AegisLan folder on
          API 26-28 only; API 29+ uses MediaStore and never needs this. -->
     <uses-permission
@@ -44,6 +52,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Owns the in-app Rust server while hosting (v2.4.0).
+             dataSync: the service exists to move the user's files
+             between devices. Started only from the Host screen. -->
+        <service
+            android:name=".hosting.HostingService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

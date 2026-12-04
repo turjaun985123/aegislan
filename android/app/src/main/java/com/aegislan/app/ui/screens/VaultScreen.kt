@@ -168,7 +168,7 @@ private sealed interface VaultDialog {
 }
 
 @Composable
-fun VaultScreen(state: AppUiState, viewModel: AegisViewModel) {
+fun VaultScreen(state: AppUiState, viewModel: AegisViewModel, onOpenHost: () -> Unit = {}) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
     var dialog by remember { mutableStateOf<VaultDialog?>(null) }
@@ -402,6 +402,7 @@ fun VaultScreen(state: AppUiState, viewModel: AegisViewModel) {
                         },
                         onRefreshInfo = viewModel::refreshInfo,
                         onLogout = { confirmLogout = true },
+                        onOpenHost = onOpenHost,
                     )
                 }
             }
@@ -2310,6 +2311,7 @@ private fun SettingsTab(
     onNotifyTransfers: (Boolean) -> Unit,
     onRefreshInfo: () -> Unit,
     onLogout: () -> Unit,
+    onOpenHost: () -> Unit = {},
 ) {
     val info = state.info
     Column(
@@ -2463,6 +2465,28 @@ private fun SettingsTab(
 
         Spacer(Modifier.height(14.dp))
         GlassCard(padding = 16.dp) {
+            Text("Hosting", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "This phone can be the server too: host a folder and let other " +
+                    "devices on this Wi-Fi connect to it with the same PIN and QR pairing.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(13.dp))
+            OutlinedButton(
+                onClick = onOpenHost,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Icon(Icons.Rounded.Upload, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(7.dp))
+                Text("Host a vault from this phone")
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        GlassCard(padding = 16.dp) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Shield, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
@@ -2494,7 +2518,7 @@ private fun SettingsTab(
         }
         Spacer(Modifier.height(16.dp))
         Text(
-            "AegisLAN 2.3.0 · Rust server · Jetpack Compose client",
+            "AegisLAN 2.4.0 · Rust server · Jetpack Compose client",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.fillMaxWidth(),

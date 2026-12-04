@@ -36,6 +36,7 @@ import com.aegislan.app.data.ScanResult
 import com.aegislan.app.ui.components.AuroraBackdrop
 import com.aegislan.app.ui.components.BrandMark
 import com.aegislan.app.ui.screens.ConnectScreen
+import com.aegislan.app.ui.screens.HostScreen
 import com.aegislan.app.ui.screens.ScannerScreen
 import com.aegislan.app.ui.screens.VaultScreen
 import com.aegislan.app.ui.theme.AegisLanTheme
@@ -85,6 +86,10 @@ private fun AegisApp(viewModel: AegisViewModel = viewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var scanning by rememberSaveable { mutableStateOf(false) }
     var scanned by remember { mutableStateOf<ScanResult?>(null) }
+    // Hosting (v2.4.0) is an independent destination: reachable from
+    // the Connect screen and from Settings whether or not this phone
+    // is itself connected to a server.
+    var showHost by rememberSaveable { mutableStateOf(false) }
 
     // Theme override plumbing (W7): the user's ThemeMode wins over the
     // system setting; SYSTEM defers to isSystemInDarkTheme().
@@ -95,7 +100,9 @@ private fun AegisApp(viewModel: AegisViewModel = viewModel()) {
             ThemeMode.DARK -> true
         },
     ) {
-        if (scanning) {
+        if (showHost) {
+            HostScreen(onBack = { showHost = false })
+        } else if (scanning) {
             ScannerScreen(
                 onResult = { result ->
                     scanning = false
@@ -105,7 +112,11 @@ private fun AegisApp(viewModel: AegisViewModel = viewModel()) {
             )
         } else {
             when (state.phase) {
-                Phase.Connected -> VaultScreen(state = state, viewModel = viewModel)
+                Phase.Connected -> VaultScreen(
+                    state = state,
+                    viewModel = viewModel,
+                    onOpenHost = { showHost = true },
+                )
                 Phase.Restoring -> {
                     if (state.serverUrl.isBlank()) {
                         SplashScreen()
@@ -116,6 +127,7 @@ private fun AegisApp(viewModel: AegisViewModel = viewModel()) {
                             onScan = { scanning = true },
                             scanned = scanned,
                             onScannedConsumed = { scanned = null },
+                            onHost = { showHost = true },
                         )
                     }
                 }
@@ -125,6 +137,7 @@ private fun AegisApp(viewModel: AegisViewModel = viewModel()) {
                     onScan = { scanning = true },
                     scanned = scanned,
                     onScannedConsumed = { scanned = null },
+                    onHost = { showHost = true },
                 )
             }
         }

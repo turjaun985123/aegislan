@@ -93,6 +93,7 @@ fun ConnectScreen(
     onScan: () -> Unit,
     scanned: ScanResult?,
     onScannedConsumed: () -> Unit,
+    onHost: () -> Unit = {},
 ) {
     var serverUrl by rememberSaveable { mutableStateOf(state.serverUrl) }
     var pin by rememberSaveable { mutableStateOf("") }
@@ -479,6 +480,16 @@ fun ConnectScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            TextButton(
+                onClick = onHost,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    "Host a vault from this phone instead",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Spacer(Modifier.height(26.dp))
         }
     }

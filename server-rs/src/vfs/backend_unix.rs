@@ -84,7 +84,10 @@ pub fn map_errno(err: i32, context: &str) -> super::VfsError {
 }
 
 fn stat_mtime_ms(st: &libc::stat) -> i64 {
-    st.st_mtime * 1000 + st.st_mtime_nsec / 1_000_000
+    // Field widths differ by target: st_mtime/st_mtime_nsec are i64 on
+    // 64-bit targets but i32 in bionic's 32-bit stat (armv7 Android) —
+    // normalise through i64 either way (identity on 64-bit).
+    st.st_mtime as i64 * 1000 + st.st_mtime_nsec as i64 / 1_000_000
 }
 
 // The S_IF* constants are mode_t: u32 on Linux/Android, u16 on macOS —
@@ -799,7 +802,7 @@ impl SafeVfs {
         let mut subdirs = Vec::new();
         for (name, st) in entries {
             let mode = st.st_mode as u32;
-            if is_reg(mode) && is_internal_temp_name(&name) && st.st_mtime <= stale_before {
+            if is_reg(mode) && is_internal_temp_name(&name) && st.st_mtime as i64 <= stale_before {
                 if let Ok(c) = CString::new(name.as_bytes()) {
                     if unsafe { libc::unlinkat(dir_fd, c.as_ptr(), 0) } == 0 {
                         *swept += 1;
