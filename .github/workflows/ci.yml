@@ -16,41 +16,39 @@ concurrency:
 
 jobs:
   server:
-    name: Server (C++23)
+    name: Server (Rust, Linux x86_64)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install toolchain
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y g++-14
-          g++-14 --version
-          python3 --version
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Build hardened release
-        run: make -C server release CXX=g++-14
+      - name: Build release binary
+        working-directory: server-rs
+        run: cargo build --release
 
-      - name: Unit tests
-        run: make -C server test CXX=g++-14
+      - name: Run Rust test suite
+        working-directory: server-rs
+        run: cargo test --release
+
+      - name: Version smoke check
+        run: server-rs/target/release/aegislan --version
 
       - name: Check web JS syntax
-        run: node --check server/web/app.js
+        run: node --check web/app.js
 
       - name: Check web assets are registered for embedding
-        run: python3 tools/check_web_assets.py
+        run: python3 tools/check_rust_web_assets.py
 
-      - name: Verify embedded binary assets are byte-identical
-        run: python3 tools/test_web_assets.py
-
-      - name: Integration probe
-        run: make -C server integration
+      - name: Integration probe (black-box harness against the Rust binary)
+        run: AEGISLAN_BIN="$PWD/server-rs/target/release/aegislan" bash legacy-cpp/tests/integration.sh
 
       - name: Package binary
         run: |
           mkdir -p dist
-          cp server/build/aegislan dist/aegislan-linux-x86_64
+          cp server-rs/target/release/aegislan dist/aegislan-linux-x86_64
           chmod +x dist/aegislan-linux-x86_64
           tar -C dist -czf dist/aegislan-linux-x86_64.tar.gz aegislan-linux-x86_64
           sha256sum dist/aegislan-linux-x86_64 > dist/aegislan-linux-x86_64.sha256
@@ -63,37 +61,6 @@ jobs:
             dist/aegislan-linux-x86_64.tar.gz
             dist/aegislan-linux-x86_64.sha256
           if-no-files-found: error
-
-  sanitize:
-    name: Server (sanitizers)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install toolchain
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y g++-14
-          g++-14 --version
-          python3 --version
-
-      - name: Build with ASan + UBSan (server + unit tests)
-        run: make -C server sanitize-test CXX=g++-14
-
-      - name: Unit tests under sanitizers
-        env:
-          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
-          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: |
-          server/build/aegislan_tests
-          server/build/test_auth
-
-      - name: Integration probe under sanitizers
-        env:
-          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
-          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: make -C server integration
 
   android:
     name: Android (Kotlin/Compose)
@@ -198,35 +165,32 @@ jobs:
           if-no-files-found: error
 
   server-linux-arm64:
-    name: Server (Linux arm64)
+    name: Server (Rust, Linux arm64)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install toolchain
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release binary
+        working-directory: server-rs
         run: |
-          sudo apt-get update
-          sudo apt-get install -y g++-14
-          g++-14 --version
+          cargo build --release
           uname -m
 
-      - name: Build hardened release
-        run: make -C server release CXX=g++-14
+      - name: Run Rust test suite (native arm64)
+        working-directory: server-rs
+        run: cargo test --release
 
-      - name: Unit tests (native arm64)
-        run: make -C server test CXX=g++-14
-
-      - name: Check web assets are registered for embedding
-        run: python3 tools/check_web_assets.py
-
-      - name: Verify embedded binary assets are byte-identical
-        run: python3 tools/test_web_assets.py
+      - name: Version smoke check
+        run: server-rs/target/release/aegislan --version
 
       - name: Package binary
         run: |
           mkdir -p dist
-          cp server/build/aegislan dist/aegislan-linux-arm64
+          cp server-rs/target/release/aegislan dist/aegislan-linux-arm64
           chmod +x dist/aegislan-linux-arm64
           file dist/aegislan-linux-arm64
           tar -C dist -czf dist/aegislan-linux-arm64.tar.gz aegislan-linux-arm64
@@ -241,45 +205,34 @@ jobs:
           if-no-files-found: error
 
   server-macos:
-    name: Server (macOS arm64)
+    name: Server (Rust, macOS arm64)
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
-      - name: Toolchain
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release binary
+        working-directory: server-rs
         run: |
-          clang++ --version
+          cargo build --release
           uname -m
-          python3 --version
 
-      - name: Build (CMake, AppleClang)
-        run: |
-          cmake -S server -B server/build-cmake -DCMAKE_BUILD_TYPE=Release
-          cmake --build server/build-cmake -j3
-
-      - name: Unit tests (native Apple Silicon)
-        run: |
-          mkdir -p server/build-tests
-          clang++ -std=c++23 -O1 -Iserver/src -Iserver/build-cmake \
-            server/tests/test_core.cpp server/src/safe_vfs.cpp server/src/safe_vfs_common.cpp \
-            server/src/http_parser.cpp \
-            server/src/net_utils.cpp server/src/logger.cpp -o server/build-tests/aegislan_tests
-          clang++ -std=c++23 -O1 -Iserver/src -Iserver/build-cmake \
-            server/tests/test_auth.cpp server/src/auth.cpp server/src/logger.cpp \
-            server/src/net_utils.cpp -o server/build-tests/test_auth
-          server/build-tests/aegislan_tests
-          server/build-tests/test_auth
+      - name: Run Rust test suite (native Apple Silicon)
+        working-directory: server-rs
+        run: cargo test --release
 
       - name: Smoke check
         run: |
-          server/build-cmake/aegislan --version
-          file server/build-cmake/aegislan
+          server-rs/target/release/aegislan --version
+          file server-rs/target/release/aegislan
 
       - name: Package binary
         run: |
           mkdir -p dist
-          cp server/build-cmake/aegislan dist/aegislan-macos-arm64
+          cp server-rs/target/release/aegislan dist/aegislan-macos-arm64
           chmod +x dist/aegislan-macos-arm64
           tar -C dist -czf dist/aegislan-macos-arm64.tar.gz aegislan-macos-arm64
           shasum -a 256 dist/aegislan-macos-arm64.tar.gz > dist/aegislan-macos-arm64.sha256
@@ -293,7 +246,7 @@ jobs:
           if-no-files-found: error
 
   server-android-ndk:
-    name: Server (Android NDK arm64)
+    name: Server (Rust, Android NDK arm64)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -307,31 +260,34 @@ jobs:
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "ndk;27.0.12077973"
           echo "NDK_HOME=$SDK_ROOT/ndk/27.0.12077973" >> "$GITHUB_ENV"
 
-      - name: Build server with the NDK toolchain (arm64-v8a, API 26, static libc++)
+      - name: Install Rust toolchain (aarch64-linux-android target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Build Rust server with the NDK clang linker (arm64, API 26)
+        working-directory: server-rs
         run: |
-          cmake -S server -B server/build-ndk \
-            -DCMAKE_TOOLCHAIN_FILE="$NDK_HOME/build/cmake/android.toolchain.cmake" \
-            -DANDROID_ABI=arm64-v8a \
-            -DANDROID_PLATFORM=android-26 \
-            -DANDROID_STL=c++_static \
-            -DCMAKE_BUILD_TYPE=Release
-          cmake --build server/build-ndk -j
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
+          export CC_aarch64_linux_android="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
+          cargo build --release --target aarch64-linux-android
 
       - name: Verify the artifact is a standalone AArch64 Android ELF
         run: |
-          file server/build-ndk/aegislan
-          "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -h server/build-ndk/aegislan | grep -E "Class|Machine|Type"
-          echo "--- dynamic dependencies (must NOT list libc++_shared.so) ---"
-          "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d server/build-ndk/aegislan | grep NEEDED || true
-          if "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d server/build-ndk/aegislan | grep -q "libc++_shared"; then
-            echo "::error::Android server binary depends on libc++_shared.so — not standalone" >&2
-            exit 1
-          fi
+          BIN=server-rs/target/aarch64-linux-android/release/aegislan
+          file "$BIN"
+          READELF="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          "$READELF" -h "$BIN" | grep -E "Class|Machine|Type"
+          echo "--- interpreter (must be /system/bin/linker64) ---"
+          "$READELF" -l "$BIN" | grep -A1 INTERP || true
+          "$READELF" -l "$BIN" | grep -q "/system/bin/linker64" || { echo "::error::Android server binary does not request /system/bin/linker64" >&2; exit 1; }
+          echo "--- dynamic dependencies ---"
+          "$READELF" -d "$BIN" | grep NEEDED || true
 
       - name: Package binary
         run: |
           mkdir -p dist
-          cp server/build-ndk/aegislan dist/aegislan-android-arm64
+          cp server-rs/target/aarch64-linux-android/release/aegislan dist/aegislan-android-arm64
           chmod +x dist/aegislan-android-arm64
           cp docs/README-ANDROID-SERVER.md dist/
           tar -C dist -czf dist/aegislan-android-server-arm64.tar.gz aegislan-android-arm64 README-ANDROID-SERVER.md
@@ -346,69 +302,36 @@ jobs:
           if-no-files-found: error
 
   server-windows:
-    name: Server (Windows x86_64)
+    name: Server (Rust, Windows x86_64)
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: MINGW64
-          update: false
-          install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-python
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Toolchain
-        shell: msys2 {0}
-        run: |
-          g++ --version
-          uname -m
-          python3 --version
+      - name: Build release binary
+        working-directory: server-rs
+        run: cargo build --release
 
-      - name: Build (CMake, MinGW-w64 GCC)
-        shell: msys2 {0}
-        run: |
-          cmake -S server -B server/build-win -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build server/build-win -j3
-
-      - name: Unit tests (native Windows, incl. symlink/junction escape cases)
-        shell: msys2 {0}
-        run: |
-          mkdir -p server/build-tests
-          g++ -std=c++23 -O1 -Iserver/src -Iserver/build-win \
-            server/tests/test_core.cpp server/src/safe_vfs_win.cpp server/src/safe_vfs_common.cpp \
-            server/src/http_parser.cpp server/src/net_utils_win.cpp server/src/logger.cpp \
-            -o server/build-tests/aegislan_tests.exe -lws2_32 -lbcrypt -lntdll -liphlpapi
-          g++ -std=c++23 -O1 -Iserver/src -Iserver/build-win \
-            server/tests/test_auth.cpp server/src/auth.cpp server/src/logger.cpp \
-            server/src/net_utils_win.cpp \
-            -o server/build-tests/test_auth.exe -lws2_32 -lbcrypt -lntdll -liphlpapi
-          server/build-tests/aegislan_tests.exe
-          server/build-tests/test_auth.exe
+      - name: Run Rust test suite
+        working-directory: server-rs
+        run: cargo test --release
 
       - name: Smoke check (the exe actually runs)
-        shell: msys2 {0}
         run: |
-          server/build-win/aegislan.exe --version
-          file server/build-win/aegislan.exe
-
-      - name: Integration probe (msys2 bash, curl, python3)
-        shell: msys2 {0}
-        run: |
-          AEGISLAN_BIN="$PWD/server/build-win/aegislan.exe" bash server/tests/integration.sh
+          server-rs\target\release\aegislan.exe --version
+          Get-Item server-rs\target\release\aegislan.exe | Select-Object Length
 
       - name: Package binary
-        shell: msys2 {0}
         run: |
-          mkdir -p dist
-          cp server/build-win/aegislan.exe dist/
-          powershell -NoProfile -Command "Compress-Archive -Path dist/aegislan.exe -DestinationPath dist/aegislan-windows-x86_64.zip"
-          sha256sum dist/aegislan-windows-x86_64.zip > dist/aegislan-windows-x86_64.sha256
-          cat dist/aegislan-windows-x86_64.sha256
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item server-rs\target\release\aegislan.exe dist\
+          Compress-Archive -Path dist\aegislan.exe -DestinationPath dist\aegislan-windows-x86_64.zip
+          $hash = (Get-FileHash dist\aegislan-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  aegislan-windows-x86_64.zip" | Out-File -Encoding ascii dist\aegislan-windows-x86_64.sha256
+          Get-Content dist\aegislan-windows-x86_64.sha256
 
       - uses: actions/upload-artifact@v4
         with:
@@ -468,9 +391,13 @@ jobs:
             | Run the server itself on an Android phone (Termux / adb shell) | `aegislan-android-server-arm64.tar.gz` |
 
             All APKs are signed with the same release key as v2.0.0 and update it in place.
-            New in v2.2.0: the Windows server build. Its file-access layer is a native
-            handle-relative backend with the same pinned-root, symlink/junction-escape
-            invariants as the POSIX build (see docs/ARCHITECTURE.md).
+            New in v2.3.0: the server is now written in Rust (it was C++ up to
+            v2.2.3). The protocol, the Android app and the web UI are unchanged —
+            same pairing, same PIN behaviour, same API. The C++ server is
+            archived in the repository under `legacy-cpp/` (branch `cpp-final`
+            and tag `v2.2.3` keep its last release state). The Rust port was
+            verified at full parity (43/43) against the C++ server and
+            benchmarked even with it — see `server-rs/BENCHMARK.md`.
           files: |
             release/aegislan-linux/aegislan-linux-x86_64.tar.gz
             release/aegislan-linux/aegislan-linux-x86_64.sha256

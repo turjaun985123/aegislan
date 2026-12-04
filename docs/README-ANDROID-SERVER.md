@@ -1,7 +1,7 @@
 # Running the AegisLAN server on Android (arm64)
 
 The `aegislan-android-server-arm64.tar.gz` release asset contains the full
-AegisLAN server — the same C++23 binary as the desktop builds, web UI
+AegisLAN server — the same Rust binary as the desktop builds, web UI
 embedded — compiled with the Android NDK for 64-bit ARM Android devices
 (API 26+, i.e. Android 8.0 and newer). It is a command-line executable,
 not an APK: you run it from a shell on the phone.
@@ -22,8 +22,9 @@ Notes:
 
 - Termux can only share folders it can read — its home directory and,
   after `termux-setup-storage`, the shared storage folders.
-- The binary is statically linked against the C++ runtime
-  (`c++_static`), so there is nothing else to install.
+- The binary is a Rust executable linked only against Android's system
+  libraries (libc/libdl/libm via `/system/bin/linker64`), so there is
+  nothing else to install.
 - Keep the phone awake / Termux session alive while serving; Android may
   suspend background apps. A Termux wake-lock (`termux-wake-lock`) helps.
 

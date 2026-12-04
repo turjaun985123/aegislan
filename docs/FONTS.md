@@ -6,7 +6,7 @@ a CDN or any external origin; the web CSP stays `font-src 'self'`.
 All four families are licensed under the SIL Open Font License 1.1.
 The full licence text for each family ships with the fonts:
 
-- Web: `server/web/fonts/licenses/` (embedded in the server binary and
+- Web: `web/fonts/licenses/` (embedded in the server binary and
   served under `/assets/fonts/licenses/`)
 - Android: `android/app/src/main/assets/licenses/`
 

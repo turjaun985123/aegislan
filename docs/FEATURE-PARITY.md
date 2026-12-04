@@ -7,7 +7,7 @@ the W7 redesign). Every cell names the file/function that proves it; every
 Legend: **Yes** = fully present · **Partial** = present with a real
 limitation · **No** = absent.
 
-| Feature | Web (`server/web/app.js` unless noted) | Android (`android/app/src/main/java/com/aegislan/app/` unless noted) | Notes |
+| Feature | Web (`web/app.js` unless noted) | Android (`android/app/src/main/java/com/aegislan/app/` unless noted) | Notes |
 | --- | --- | --- | --- |
 | Browse | Yes — `navigate()` / `openEntry()` render list + grid from `GET /api/list` | Yes — `AegisViewModel.open()` / `loadDirectory()`, `FilesTab` in `ui/screens/VaultScreen.kt` | Same API, same folder-first ordering. |
 | Search | Yes — `search()` against `GET /api/search`, recursive | Yes — `AegisViewModel.search()` + `ApiClient.search()` | Both search below the current path. |

@@ -6,7 +6,7 @@
        plank x 5.12, w 53.76, h 5.76. Colours are the Shelf dark-header
        presentation the user approved (his crop, 2026-12-03): clay
        #F0924C, cream #F7EBD8, tan #BFA27C, plank #7A4E24, ground
-       #1D140D. Derivatives: server/web/logo.svg + favicon.svg (same
+       #1D140D. Derivatives: web/logo.svg + favicon.svg (same
        file), the Android adaptive-icon foreground vector (same paths,
        ground supplied by @color/ic_launcher_background), and the PNG
        fallbacks (drawn from these numbers). Change it here first. -->

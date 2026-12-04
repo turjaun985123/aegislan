@@ -7,30 +7,37 @@ HTTP API see [API.md](../API.md); for web/Android feature parity see
 
 ## Components
 
-### Server (`server/`, C++23, single binary)
+### Server (`server-rs/`, Rust, single binary)
+
+The server was C++23 up to v2.2.3 and is Rust since v2.3.0 — a
+behaviour-identical port, verified at full parity (43/43) against the
+C++ server with the C++ project's own black-box harness, and benchmarked
+even with it (`server-rs/BENCHMARK.md`). The C++ sources are archived
+under `legacy-cpp/`; the last buildable C++ state is the `cpp-final`
+branch (and tag `v2.2.3`). See `docs/MIGRATION-v2.3.0.md`.
 
 | File | Responsibility |
 | --- | --- |
-| `src/main.cpp` | Entry point: CLI, startup CSPRNG self-test (fail-closed), banner/startup card, terminal QR, signal handling |
-| `src/config.hpp` | `ServerConfig`, CLI parsing (`parse_cli_args`), security modes, size/port parsing |
-| `src/http_server.*` | Listening socket and worker-thread pool |
-| `src/http_parser.*` | Bounded HTTP request parsing |
-| `src/router.*` | Routing, `/api/*` handlers, auth gates, rate limiting, server identity (`instance_id`/`sid`), pairing-payload construction |
-| `src/auth.*` | `AuthManager`: PIN auth, hash-keyed sessions, pairing tickets, per-IP rate limiters, CSPRNG seam |
-| `src/safe_vfs.*` | `SafeVfs`: pinned-root filesystem jail (`openat`/`O_NOFOLLOW`), atomic uploads, staging sweep |
-| `src/qr.*` | QR encoding (versions 1–6, ECL L — pairing payload budget 134 bytes) and SVG rendering |
-| `src/discovery.*` | UDP discovery responder (port 53539) |
-| `src/logger.*`, `src/net_utils.*`, `src/safe_types.*` | Audit/security logging, LAN interface enumeration, shared types incl. SHA-256 |
+| `src/main.rs` | Entry point: CLI, startup CSPRNG self-test (fail-closed), banner/startup card, terminal QR, signal handling |
+| `src/config.rs` | `ServerConfig`, CLI parsing (`parse_cli_args`), security modes, size/port parsing |
+| `src/http.rs` | Listening socket, poll-based accept loop, worker-thread pool, bounded HTTP request parsing |
+| `src/router.rs` | Routing, `/api/*` handlers, auth gates, rate limiting, server identity (`instance_id`/`sid`), pairing-payload construction |
+| `src/auth.rs` | `AuthManager`: PIN auth, hash-keyed sessions, pairing tickets, per-IP rate limiters, CSPRNG seam |
+| `src/vfs.rs` | `SafeVfs`: pinned-root filesystem jail (`openat`/`O_NOFOLLOW`), atomic uploads, staging sweep |
+| `src/qr.rs` | QR matrix (`qrcode` crate; versions 1–6, ECL L) with hand-ported terminal/SVG rendering |
+| `src/discovery.rs` | UDP discovery responder (port 53539) |
+| `src/logger.rs`, `src/netutil.rs`, `src/util.rs`, `src/assets.rs` | Audit/security logging, LAN interface enumeration, shared helpers incl. SHA-256, embedded web assets |
 
-The web UI (`server/web/`: `index.html`, `app.css`, `app.js`, plus SVG /
-manifest assets) is embedded into the binary at build time by
-`tools/embed_web.py` (generated `web_assets.hpp`); there is no asset
-directory to deploy and no runtime dependency beyond glibc/pthreads.
+The web UI (`web/`: `index.html`, `app.css`, `app.js`, plus SVG /
+manifest assets) is embedded into the binary at build time with
+`include_bytes!` (registry in `src/assets.rs`, drift-guarded by
+`tools/check_rust_web_assets.py`); there is no asset directory to
+deploy and no runtime dependency beyond libc/pthreads.
 
 The vault root is not configurable: the process's working directory at
 launch is the vault, pinned once via a root file descriptor.
 
-### Web client (`server/web/app.js`)
+### Web client (`web/app.js`)
 
 Single-page file manager served by the binary: list/grid browsing, search,
 drag-and-drop upload, previews, PIN unlock, QR display sheet, activity
@@ -191,13 +198,20 @@ skips staging files younger than a minute, so it cannot delete a live
 upload's staging file). `/api/info` reports `summary_pending` until the
 first census lands instead of blocking on the walk.
 
-## Windows port (v2.2.0)
+## Windows port (v2.2.0, C++ — archived)
 
-The server builds and runs natively on Windows (MinGW-w64 GCC, CI job
+> This section describes the **C++** server's Windows backend, which
+> shipped in v2.2.0–v2.2.3 and is archived with it under `legacy-cpp/`.
+> The Rust server has **no Windows backend yet**: its VFS, socket and
+> signal layers are POSIX-only (see `docs/MIGRATION-v2.3.0.md`). A Rust
+> Windows backend must reproduce the invariants below before a Windows
+> asset can ship from the Rust line.
+
+The C++ server builds and runs natively on Windows (MinGW-w64 GCC, CI job
 **server-windows**) from the same sources — no fork. Everything
 platform-specific sits behind two seams:
 
-* `server/src/plat_compat.hpp` — sockets (`SOCKET` vs fd, `closesocket`,
+* `legacy-cpp/src/plat_compat.hpp` — sockets (`SOCKET` vs fd, `closesocket`,
   WSAStartup, WSA error → errno mapping), `WSAPoll` vs `poll(2)`, a
   pollable wake channel (POSIX pipe vs a loopback TCP socket pair, since
   Win32 pipes cannot be polled with sockets), `pread` vs
@@ -254,29 +268,28 @@ handle chain second).
 
 | Suite | What it covers | How to run |
 | --- | --- | --- |
-| Server core unit tests (`server/tests/test_core.cpp`) | VFS, HTTP parser, ranges, JSON | `make -C server test` (runs core + auth) |
-| Server auth unit tests (`server/tests/test_auth.cpp`) | PIN/session/ticket logic, incl. forced CSPRNG failure via the injectable RNG seam | `make -C server test` |
-| Server integration probe (`server/tests/integration.sh`) | Boots a real server and probes the HTTP API end to end | `make -C server integration` |
+| Rust server suites (`server-rs/tests/`: auth, HTTP, VFS) | PIN/session/ticket logic incl. the CSPRNG seam, HTTP parser/ranges, VFS confinement incl. symlink-escape cases | `cargo test --release` in `server-rs/` |
+| Server integration probe (`legacy-cpp/tests/integration.sh`) | Boots a real server and probes the HTTP API end to end (written for the C++; run against the Rust binary via `AEGISLAN_BIN`) | `AEGISLAN_BIN=<binary> bash legacy-cpp/tests/integration.sh` |
 | Android unit tests (`android/app/src/test/`) | `PairingParseTest`, `ConnectivityTest`, `DownloadNameTest` | `cd android && ./gradlew testDebugUnitTest` |
-| Sanitizer run | ASan + UBSan build of server + both unit binaries, then unit suites + integration under sanitizers | `make -C server sanitize-test`, then run the binaries (CI sets `ASAN_OPTIONS`/`UBSAN_OPTIONS`) |
 
-CI (`.github/workflows/ci.yml`) jobs: **server** (hardened release build,
-unit tests, integration), **sanitize** (the sanitizer run above),
-**android** (debug APK, unit tests, signed release APK when signing
-secrets are configured; otherwise a debug-signed APK is staged),
-**server-linux-arm64**, **server-macos**, **server-android-ndk** and
-**server-windows** (native build, unit tests including the
-symlink/junction escape cases, `--version` smoke and the same integration
-probe under msys2). Tags matching `v*` additionally run the **publish**
-job. There are no local-only gates: what CI runs is exactly the table
-above.
+CI (`.github/workflows/ci.yml`) jobs: **server** (Rust release build,
+Rust test suite, web-asset registry guard, the black-box integration
+probe against the Rust binary), **android** (debug APK, unit tests,
+signed release APK when signing secrets are configured; otherwise a
+debug-signed APK is staged), **server-linux-arm64**, **server-macos**,
+**server-android-ndk** (all Rust builds of the same `server-rs/`
+sources) and **server-windows**. Tags matching `v*` additionally run
+the **publish** job. There are no local-only gates: what CI runs is
+exactly the table above. (The archived C++ suites under
+`legacy-cpp/tests/` still run on the `cpp-final` branch's history;
+they are not part of this pipeline.)
 
 ## Design system — "Shelf" (v2.2.0)
 
 One design language, two implementations, shipped in v2.2.0 (replacing
 "Aegis Workstation" v1):
 
-- **Web:** CSS custom properties at the top of `server/web/app.css` —
+- **Web:** CSS custom properties at the top of `web/app.css` —
   warm paper light theme (`--bg #F6F0E4`, rail `#EFE4C9`) and warm
   charcoal-brown dark theme (`--bg #1D140D`, rail `#150E08`), designed
   separately rather than inverted. Kiln-clay accent (`#A84A12` light /
@@ -305,7 +318,7 @@ Binding rules (both platforms):
 
 One mark everywhere: the three book spines on a plank (the in-app
 `BrandMark`). The master vector is **`docs/logo.svg`** — change it
-there first. Derivatives: `server/web/logo.svg` + `favicon.svg`
+there first. Derivatives: `web/logo.svg` + `favicon.svg`
 (same file, plus PNG fallbacks `favicon-32.png`,
 `apple-touch-icon.png`, `icon-192.png`, all embedded through
 `tools/embed_web.py` and byte-verified in CI), and the Android
@@ -323,7 +336,7 @@ CDN, and the CSP (`font-src 'self'`) is unchanged:
 
 | Role | Family | Web | Android |
 | --- | --- | --- | --- |
-| Display / serif | Fraunces (OFL) | WOFF2 in `server/web/fonts/` | static TTFs in `res/font/` |
+| Display / serif | Fraunces (OFL) | WOFF2 in `web/fonts/` | static TTFs in `res/font/` |
 | UI / body | Instrument Sans (OFL) | WOFF2 | static TTFs |
 | Mono (addresses, PIN) | IBM Plex Mono (OFL) | WOFF2 | static TTF |
 | Bengali fallback | Hind Siliguri (OFL) | WOFF2, `unicode-range: U+0980–09FE` | static TTFs |
@@ -344,6 +357,6 @@ CDN, and the CSP (`font-src 'self'`) is unchanged:
   (Compose `FontFamily` is weight-keyed, not script-keyed), unit-tested
   in `ShelfTextTest`. Android total: 500,540 B.
 - **Licences:** each family's OFL text ships with the fonts —
-  `server/web/fonts/licenses/` on the web (also served by the binary)
+  `web/fonts/licenses/` on the web (also served by the binary)
   and `android/app/src/main/assets/licenses/` in the app. See
   `docs/FONTS.md` for sources and versions.

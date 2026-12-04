@@ -1,18 +1,15 @@
-name: Rust vs C++ benchmark (branch)
+name: Rust vs C++ benchmark
 
-# On-demand benchmark for the `rust-server` branch. Builds BOTH servers
-# from source in this one job (C++ release + cargo --release), creates
-# the fixtures on the runner, runs the full metric protocol with the
-# binaries alternated per repetition, and commits the resulting
-# BENCHMARK.md back to the branch (also uploaded as a job artifact).
-# Same job / same runner is the fairness guarantee.
+# On-demand benchmark. Builds BOTH servers from source in this one job
+# (the Rust server from this tree, the archived C++ server from the
+# `cpp-final` branch), creates the fixtures on the runner, runs the
+# full metric protocol with the binaries alternated per repetition,
+# and commits the resulting BENCHMARK.md back (also uploaded as a job
+# artifact). Same job / same runner is the fairness guarantee.
 
 on:
-  # workflow_dispatch only works for workflows on the default branch, so
-  # on this branch the benchmark is triggered by pushing the dedicated
-  # trigger file (and can be re-run any time by touching it again).
   push:
-    branches: [rust-server]
+    branches: [main]
     paths: ["server-rs/bench/.run-benchmark"]
   workflow_dispatch:
 
@@ -31,6 +28,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check out the archived C++ server (cpp-final branch)
+        uses: actions/checkout@v4
+        with:
+          ref: cpp-final
+          path: cpp-final-tree
+
       - name: Install C++ toolchain
         run: |
           sudo apt-get update
@@ -39,8 +42,8 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Build C++ server (release)
-        run: make -C server release CXX=g++-14
+      - name: Build C++ server (release, from cpp-final)
+        run: make -C cpp-final-tree/server release CXX=g++-14
 
       - name: Build Rust server (release)
         working-directory: server-rs
@@ -49,7 +52,7 @@ jobs:
       - name: Run benchmark protocol
         run: |
           bash server-rs/bench/run_benchmark.sh \
-            "$PWD/server/build/aegislan" \
+            "$PWD/cpp-final-tree/server/build/aegislan" \
             "$PWD/server-rs/target/release/aegislan" \
             "$PWD/server-rs/BENCHMARK.md"
 

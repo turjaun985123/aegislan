@@ -1,10 +1,10 @@
 # AegisLAN
 
-**A private file vault for your local network.** One hardened C++23 binary serves the folder it is launched from, and a native Android client gives you the same vault from your phone. No cloud, no account, no telemetry — just your LAN.
+**A private file vault for your local network.** One hardened Rust binary serves the folder it is launched from, and a native Android client gives you the same vault from your phone. No cloud, no account, no telemetry — just your LAN.
 
 [![CI](https://github.com/turjaun985123/aegislan/actions/workflows/ci.yml/badge.svg)](https://github.com/turjaun985123/aegislan/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-5EEAD4.svg)](LICENSE)
-[![C++23](https://img.shields.io/badge/C%2B%2B-23-38BDF8.svg)](#build-from-source)
+[![Rust](https://img.shields.io/badge/Rust-stable-38BDF8.svg)](#build-from-source)
 [![Android](https://img.shields.io/badge/Android-8.0%2B-A78BFA.svg)](#android-client)
 
 ![AegisLAN web vault — the file manager in the light theme](docs/web-vault.png)
@@ -34,7 +34,7 @@ The Android app pairs over the same Wi-Fi, stores its session token in the Andro
 
 ### Server
 
-- **Single static-ish binary** — C++23, no runtime dependencies beyond glibc and pthreads.
+- **Single static-ish binary** — Rust, no runtime dependencies beyond libc and pthreads. (Up to v2.2.3 the server was C++23; v2.3.0 switched to the Rust implementation after a full-parity verification and an even benchmark — see `server-rs/BENCHMARK.md`. The C++ sources are archived under `legacy-cpp/`.)
 - **Pinned-root filesystem jail** — `openat`/`O_NOFOLLOW`/`O_DIRECTORY` chain; no string-prefix checks.
 - **Atomic uploads** — random `O_EXCL` staging file, `fsync`, `renameat`; partial uploads never appear in listings.
 - **Hardened HTTP layer** — bounded request lines/headers/bodies, strict Host allow-list, CSRF gate, per-IP rate limiting, Range/ETag, CSP with no inline script or style.
@@ -113,24 +113,19 @@ Open the printed URL from another device on the same Wi-Fi. The terminal QR code
 
 ### Build from source
 
-Requirements: Linux, `g++` 13+ (C++23 `<expected>`), `make`, `python3`.
+Requirements: a stable Rust toolchain (rustup), Linux or macOS.
 
 ```bash
 git clone https://github.com/turjaun985123/aegislan.git
-cd aegislan/server
-make release
+cd aegislan/server-rs
+cargo build --release
 cd ~/Vault
 /path/to/aegislan
 ```
 
-`make release` enables LTO, `_FORTIFY_SOURCE=3`, stack protection, PIE and full RELRO. `make` produces a regular optimised build; `make sanitize` builds with ASan + UBSan.
-
-Optional CMake build:
-
-```bash
-cmake -S server -B server/build-cmake -DCMAKE_BUILD_TYPE=Release
-cmake --build server/build-cmake -j
-```
+The release profile enables LTO and a single codegen unit. Tests:
+`cargo test --release`, plus the black-box HTTP probe
+`AEGISLAN_BIN=$PWD/target/release/aegislan bash ../legacy-cpp/tests/integration.sh`.
 
 ## CLI
 
@@ -171,7 +166,7 @@ Security modes:
 
 ## Security model
 
-AegisLAN is built to be **safe by construction**, not by claiming Rust-equivalent memory safety. The code uses move-only file descriptors, bounds-checked parsing, `std::expected` error handling and syscall-level path confinement.
+AegisLAN is built to be **safe by construction**. The server is written in Rust: file descriptors are RAII-owned, parsing is bounds-checked, errors flow through `Result` types, and the filesystem jail is enforced at syscall level exactly as in the C++ original. The `unsafe` surface is the thin syscall layer (`openat`/`sendfile`/`poll`), wrapped behind the same confinement invariants.
 
 - **Path jail:** the vault root is opened once and pinned. Each path segment is opened relative to its parent with `O_NOFOLLOW`; `.`/`..`, control bytes, backslashes, null bytes and overlong segments are rejected.
 - **Symlink and special-file refusal:** listings skip anything that is not a regular file or directory; reads and writes never follow symlinks.
@@ -186,7 +181,7 @@ AegisLAN is built to be **safe by construction**, not by claiming Rust-equivalen
 
 - **HTTP, not HTTPS.** Traffic is encrypted only by your Wi-Fi. Use a trusted network, or put AegisLAN behind a TLS-terminating reverse proxy if you need transport encryption.
 - **LAN trust model.** Anyone who can reach the port and knows the PIN can read/write according to the mode. There is no multi-user account system.
-- **Memory safety.** This is hardened C++, not a formally verified or Rust implementation. Fuzzing and sanitizer builds are provided, but no formal proof is claimed.
+- **Memory safety.** The server is Rust, which removes the C++ era's memory-safety bug class outside the small `unsafe` syscall layer; no formal proof is claimed.
 - **In-memory sessions and logs.** Restarting the server invalidates sessions and clears the audit ring.
 
 See [SECURITY.md](SECURITY.md) for the full threat model and reporting process.
@@ -249,11 +244,10 @@ CI publishes a signed APK when the `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_
 ## Development
 
 ```bash
-cd server
-make test          # unit tests: core suite (VFS, parser, ranges, JSON) + auth suite
-make integration   # starts a real server and probes the HTTP API
-make sanitize      # ASan + UBSan build
-make sanitize-test # ASan + UBSan build of the server and both unit-test binaries
+cd server-rs
+cargo test --release   # Rust suites: auth, HTTP, VFS (incl. escape cases)
+AEGISLAN_BIN=$PWD/target/release/aegislan bash ../legacy-cpp/tests/integration.sh
+                       # black-box probe: boots a real server, probes the HTTP API
 ```
 
 Android unit tests (pairing-payload parsing, connectivity classification/backoff, download naming):
@@ -263,19 +257,19 @@ cd android
 ./gradlew testDebugUnitTest
 ```
 
-CI (GitHub Actions) has three jobs: **server** (hardened release build, `make test`, integration probe), **sanitize** (`make sanitize-test`, then both unit suites and the integration probe under ASan + UBSan), and **android** (debug APK, `testDebugUnitTest`, signed release APK when signing secrets are configured). Release assets are published on `v*` tags.
+CI (GitHub Actions) builds the Rust server for Linux x86_64 and arm64, macOS arm64, Windows x86_64 and Android (NDK, arm64) — each with the Rust test suite where the platform supports it, and the Linux job additionally runs the black-box integration probe — plus the **android** app job (debug APK, `testDebugUnitTest`, signed release APK when signing secrets are configured). Release assets are published on `v*` tags.
 
 The web/Android feature-parity matrix — every cell verified against the source, with accepted gaps — lives in [docs/FEATURE-PARITY.md](docs/FEATURE-PARITY.md). Architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 Project layout:
 
 ```text
-server/            C++23 server, web UI, Makefile/CMake
+server-rs/         Rust server (the server since v2.3.0)
   src/             HTTP engine, router, VFS, auth, QR, discovery
-  web/             embedded HTML/CSS/JS
-  tests/           unit + integration tests
+  tests/           Rust test suites (auth, HTTP, VFS)
+web/               embedded HTML/CSS/JS (compiled into the server binary)
 android/           Kotlin/Compose client
-tools/embed_web.py build-time asset embedder
+legacy-cpp/        archived C++23 server (v2.2.3 and earlier; not built)
 docs/              screenshots
 ```
 
