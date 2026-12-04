@@ -1,5 +1,5 @@
 //! AegisLAN server — Rust port of the C++ server (branch `rust-server`).
-//! Behaviour mirrors `server/src/main.cpp` at v2.2.3: fail-closed CSPRNG
+//! Behaviour mirrors `legacy-cpp/src/main.cpp` at v2.2.3: fail-closed CSPRNG
 //! self-test, banner + startup card, background housekeeping (census warm
 //! + staging sweep) after listen, terminal pairing-QR reprint every 240 s,
 //! graceful shutdown via signalfd.

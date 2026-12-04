@@ -1,6 +1,6 @@
 # Build output
-server/build/
-server/build-cmake/
+legacy-cpp/build/
+legacy-cpp/build-cmake/
 dist/
 *.o
 *.d
@@ -50,3 +50,10 @@ aegislan.pid
 
 # Rust build output (rust-server branch)
 server-rs/target/
+
+# Archived C++ build output (legacy tree is not built)
+legacy-cpp/build/
+legacy-cpp/build-cmake/
+legacy-cpp/build-ndk/
+legacy-cpp/build-win/
+legacy-cpp/build-tests/
