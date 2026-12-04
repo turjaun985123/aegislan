@@ -1,4 +1,4 @@
-/* AegisLAN.app launcher (v2.5.0): a thin Mach-O shim that is the
+/* AegisLAN.app launcher (v2.5.1): a thin Mach-O shim that is the
  * bundle's CFBundleExecutable. It locates the real "aegislan" binary
  * sitting next to it in Contents/MacOS and execs it with --gui.
  *

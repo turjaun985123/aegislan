@@ -124,7 +124,7 @@ binary never compile it (their `--gui` answers with a clear
   console; closing the window stops the hosted server in-process.
 
 Installers (CI-built, additive to the portable archives):
-`aegislan_2.5.0_amd64.deb` / `_arm64.deb` (dpkg-deb staging in the
+`aegislan_2.5.1_amd64.deb` / `_arm64.deb` (dpkg-deb staging in the
 Linux jobs; `/usr/bin/aegislan`, a `.desktop` entry launching
 `aegislan --gui`, hicolor icons; `Depends` derived in CI from the
 binary's direct NEEDED sonames mapped to their owning packages),

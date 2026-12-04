@@ -1,4 +1,4 @@
-; AegisLAN — Inno Setup installer script (v2.5.0).
+; AegisLAN — Inno Setup installer script (v2.5.1).
 ; Built in CI on the Windows runner (Inno Setup 6 ships with the
 ; GitHub windows images). The one aegislan.exe is both the headless
 ; CLI server and the GUI: shortcuts pass --gui, and the binary
@@ -10,8 +10,8 @@
 [Setup]
 AppId={{6D2F1B8E-3C4A-4E7D-9A5B-1F2C3D4E5F60}
 AppName=AegisLAN
-AppVersion=2.5.0
-AppVerName=AegisLAN 2.5.0
+AppVersion=2.5.1
+AppVerName=AegisLAN 2.5.1
 AppPublisher=turjaun985123
 AppPublisherURL=https://github.com/turjaun985123/aegislan
 AppSupportURL=https://github.com/turjaun985123/aegislan
@@ -24,7 +24,7 @@ Compression=lzma2
 SolidCompression=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-UninstallDisplayName=AegisLAN 2.5.0
+UninstallDisplayName=AegisLAN 2.5.1
 UninstallDisplayIcon={app}\aegislan.exe
 WizardStyle=modern
 

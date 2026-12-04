@@ -93,7 +93,7 @@ jobs:
           SIZE_KB=$(du -sk "$PKG/usr" | cut -f1)
           cat > "$PKG/DEBIAN/control" <<EOF
           Package: aegislan
-          Version: 2.5.0
+          Version: 2.5.1
           Section: net
           Priority: optional
           Architecture: amd64
@@ -107,16 +107,16 @@ jobs:
            with the AegisLAN app or any browser.
           EOF
           mkdir -p dist
-          dpkg-deb --build "$PKG" dist/aegislan_2.5.0_amd64.deb
-          sha256sum dist/aegislan_2.5.0_amd64.deb > dist/aegislan_2.5.0_amd64.deb.sha256
+          dpkg-deb --build "$PKG" dist/aegislan_2.5.1_amd64.deb
+          sha256sum dist/aegislan_2.5.1_amd64.deb > dist/aegislan_2.5.1_amd64.deb.sha256
           ls -l dist/
 
       - name: Verify .deb (metadata, contents, extracted binary runs)
         run: |
-          dpkg-deb --info dist/aegislan_2.5.0_amd64.deb
-          dpkg-deb --contents dist/aegislan_2.5.0_amd64.deb
+          dpkg-deb --info dist/aegislan_2.5.1_amd64.deb
+          dpkg-deb --contents dist/aegislan_2.5.1_amd64.deb
           rm -rf deb-root && mkdir deb-root
-          dpkg-deb -x dist/aegislan_2.5.0_amd64.deb deb-root
+          dpkg-deb -x dist/aegislan_2.5.1_amd64.deb deb-root
           deb-root/usr/bin/aegislan --version
           if ldd deb-root/usr/bin/aegislan | grep -q "not found"; then echo "::error::unresolved libraries in the packaged binary" >&2; ldd deb-root/usr/bin/aegislan; exit 1; fi
           grep -q "Exec=aegislan --gui" deb-root/usr/share/applications/aegislan.desktop
@@ -145,8 +145,8 @@ jobs:
             dist/aegislan-linux-x86_64
             dist/aegislan-linux-x86_64.tar.gz
             dist/aegislan-linux-x86_64.sha256
-            dist/aegislan_2.5.0_amd64.deb
-            dist/aegislan_2.5.0_amd64.deb.sha256
+            dist/aegislan_2.5.1_amd64.deb
+            dist/aegislan_2.5.1_amd64.deb.sha256
           if-no-files-found: error
 
   server-android-lib:
@@ -442,7 +442,7 @@ jobs:
           SIZE_KB=$(du -sk "$PKG/usr" | cut -f1)
           cat > "$PKG/DEBIAN/control" <<EOF
           Package: aegislan
-          Version: 2.5.0
+          Version: 2.5.1
           Section: net
           Priority: optional
           Architecture: arm64
@@ -456,16 +456,16 @@ jobs:
            with the AegisLAN app or any browser.
           EOF
           mkdir -p dist
-          dpkg-deb --build "$PKG" dist/aegislan_2.5.0_arm64.deb
-          sha256sum dist/aegislan_2.5.0_arm64.deb > dist/aegislan_2.5.0_arm64.deb.sha256
+          dpkg-deb --build "$PKG" dist/aegislan_2.5.1_arm64.deb
+          sha256sum dist/aegislan_2.5.1_arm64.deb > dist/aegislan_2.5.1_arm64.deb.sha256
           ls -l dist/
 
       - name: Verify .deb (metadata, contents, extracted binary runs)
         run: |
-          dpkg-deb --info dist/aegislan_2.5.0_arm64.deb
-          dpkg-deb --contents dist/aegislan_2.5.0_arm64.deb
+          dpkg-deb --info dist/aegislan_2.5.1_arm64.deb
+          dpkg-deb --contents dist/aegislan_2.5.1_arm64.deb
           rm -rf deb-root && mkdir deb-root
-          dpkg-deb -x dist/aegislan_2.5.0_arm64.deb deb-root
+          dpkg-deb -x dist/aegislan_2.5.1_arm64.deb deb-root
           deb-root/usr/bin/aegislan --version
           if ldd deb-root/usr/bin/aegislan | grep -q "not found"; then echo "::error::unresolved libraries in the packaged binary" >&2; ldd deb-root/usr/bin/aegislan; exit 1; fi
           grep -q "Exec=aegislan --gui" deb-root/usr/share/applications/aegislan.desktop
@@ -485,8 +485,8 @@ jobs:
           path: |
             dist/aegislan-linux-arm64.tar.gz
             dist/aegislan-linux-arm64.sha256
-            dist/aegislan_2.5.0_arm64.deb
-            dist/aegislan_2.5.0_arm64.deb.sha256
+            dist/aegislan_2.5.1_arm64.deb
+            dist/aegislan_2.5.1_arm64.deb.sha256
           if-no-files-found: error
 
   server-macos:
@@ -654,7 +654,12 @@ jobs:
 
       - name: Windows VFS escape tests (confinement evidence)
         working-directory: server-rs
-        run: cargo test --release --test vfs_windows_tests -- --nocapture
+        # --features gui matters beyond this step: a feature-less
+        # cargo invocation REBUILDS target/release/aegislan.exe
+        # without the GUI and overwrites the release binary (this
+        # shipped a headless Windows exe in v2.5.1 — never again;
+        # the guard step below packages only a GUI exe).
+        run: cargo test --release --features gui --test vfs_windows_tests -- --nocapture
 
       - name: Smoke check (the exe actually runs)
         run: |
@@ -696,6 +701,19 @@ jobs:
           $hash = (Get-FileHash dist\aegislan-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
           "$hash  aegislan-windows-x86_64.zip" | Out-File -Encoding ascii dist\aegislan-windows-x86_64.sha256
           Get-Content dist\aegislan-windows-x86_64.sha256
+
+      - name: Verify packaged exe contains the desktop GUI
+        shell: pwsh
+        run: |
+          # Regression guard for the v2.5.1 defect (a feature-less
+          # cargo step overwrote the GUI exe with a headless build):
+          # the GUI build carries the "GUI unavailable" graceful-error
+          # string and egui's strings; the headless build carries the
+          # "does not include the desktop GUI" line instead.
+          $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes("dist\aegislan.exe"))
+          if ($text.Contains("does not include the desktop GUI")) { throw "packaged aegislan.exe is the HEADLESS build — a cargo step lost --features gui" }
+          if (-not $text.Contains("GUI unavailable")) { throw "packaged aegislan.exe lacks the GUI strings" }
+          Write-Host "packaged aegislan.exe contains the desktop GUI"
 
       - name: Build Inno Setup installer (.exe)
         shell: pwsh
@@ -761,8 +779,8 @@ jobs:
             aegislan-android/aegislan-android-arm64-v8a.apk \
             aegislan-android/aegislan-android-armeabi-v7a.apk \
             aegislan-android/aegislan-android-universal.apk \
-            aegislan-linux/aegislan_2.5.0_amd64.deb \
-            aegislan-linux-arm64/aegislan_2.5.0_arm64.deb \
+            aegislan-linux/aegislan_2.5.1_amd64.deb \
+            aegislan-linux-arm64/aegislan_2.5.1_arm64.deb \
             aegislan-windows/aegislan-windows-x86_64-setup.exe \
             aegislan-macos-arm64/aegislan-macos-arm64.dmg ; do
             sha256sum "$f" | sed 's| .*/|  |' >> SHA256SUMS
@@ -780,8 +798,8 @@ jobs:
             | Android phone, modern 64-bit (almost all phones since ~2017) | `aegislan-android-arm64-v8a.apk` |
             | Android phone, older 32-bit only | `aegislan-android-armeabi-v7a.apk` |
             | Android phone, not sure | `aegislan-android-universal.apk` |
-            | Linux PC (Intel/AMD 64-bit) — installer | `aegislan_2.5.0_amd64.deb` |
-            | Linux ARM64 (Raspberry Pi, ARM servers) — installer | `aegislan_2.5.0_arm64.deb` |
+            | Linux PC (Intel/AMD 64-bit) — installer | `aegislan_2.5.1_amd64.deb` |
+            | Linux ARM64 (Raspberry Pi, ARM servers) — installer | `aegislan_2.5.1_arm64.deb` |
             | Windows PC (64-bit) — installer | `aegislan-windows-x86_64-setup.exe` |
             | macOS (Apple Silicon) — installer | `aegislan-macos-arm64.dmg` |
             | Linux PC (Intel/AMD 64-bit) — portable | `aegislan-linux-x86_64.tar.gz` |
@@ -792,7 +810,18 @@ jobs:
 
             All APKs are signed with the same release key as v2.0.0 and update it in place.
 
-            ## New in v2.5.0 — a desktop GUI, and installers
+            ## v2.5.1 — Windows GUI packaging fix
+
+            v2.5.0's Windows downloads (the portable zip AND the setup
+            installer) accidentally contained the headless server
+            instead of the GUI build: a later CI step re-ran cargo
+            without the GUI feature and overwrote the binary before
+            packaging. Linux and macOS v2.5.0 assets were correct.
+            v2.5.1 rebuilds everything with the step fixed and adds a
+            CI guard that refuses to package a headless Windows exe.
+            If you downloaded v2.5.0 for Windows, replace it with this.
+
+            ## New in v2.5.1 — a desktop GUI, and installers
 
             The desktop binary is now both the CLI server and a desktop
             app, like the Android APK: run `aegislan --gui` (or
@@ -804,7 +833,7 @@ jobs:
             it with no arguments in a terminal is still the headless
             server, exactly as before.
 
-            **Install — Linux (.deb):** `sudo dpkg -i aegislan_2.5.0_amd64.deb`
+            **Install — Linux (.deb):** `sudo dpkg -i aegislan_2.5.1_amd64.deb`
             (or `_arm64.deb`). This puts `aegislan` in /usr/bin and an
             "AegisLAN" entry in your applications menu.
             **Install — Windows:** run `aegislan-windows-x86_64-setup.exe`
@@ -821,7 +850,7 @@ jobs:
             or allow it under System Settings → Privacy & Security.
 
             The Android app is a version-only passenger in this
-            release (2.5.0 / codes 1011·2011·3011, no behaviour change).
+            release (2.5.1 / codes 1012·2012·3012, no behaviour change).
             New in v2.4.1: hosting a folder you pick from shared storage
             (such as Download) now works on Android 11+ — the Host screen
             asks you to grant "All files access" in system settings,
@@ -853,10 +882,10 @@ jobs:
             release/aegislan-android/aegislan-android-armeabi-v7a.apk
             release/aegislan-android/aegislan-android-universal.apk
             release/aegislan-android/android-apks.sha256
-            release/aegislan-linux/aegislan_2.5.0_amd64.deb
-            release/aegislan-linux/aegislan_2.5.0_amd64.deb.sha256
-            release/aegislan-linux-arm64/aegislan_2.5.0_arm64.deb
-            release/aegislan-linux-arm64/aegislan_2.5.0_arm64.deb.sha256
+            release/aegislan-linux/aegislan_2.5.1_amd64.deb
+            release/aegislan-linux/aegislan_2.5.1_amd64.deb.sha256
+            release/aegislan-linux-arm64/aegislan_2.5.1_arm64.deb
+            release/aegislan-linux-arm64/aegislan_2.5.1_arm64.deb.sha256
             release/aegislan-windows/aegislan-windows-x86_64-setup.exe
             release/aegislan-windows/aegislan-windows-x86_64-setup.exe.sha256
             release/aegislan-macos-arm64/aegislan-macos-arm64.dmg

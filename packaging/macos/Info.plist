@@ -9,9 +9,9 @@
 	<key>CFBundleIdentifier</key>
 	<string>com.aegislan.app</string>
 	<key>CFBundleVersion</key>
-	<string>2.5.0</string>
+	<string>2.5.1</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.5.0</string>
+	<string>2.5.1</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<!-- The bundle's executable is the tiny launcher (launcher.c): it
