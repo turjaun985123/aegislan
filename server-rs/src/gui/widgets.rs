@@ -24,7 +24,13 @@ pub fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
         .rounding(egui::Rounding::same(theme::RADIUS_CARD))
         .shadow(theme::card_shadow())
         .inner_margin(egui::Margin::same(theme::SPACE_L))
-        .show(ui, add);
+        .show(ui, |ui| {
+            // A card always spans the full available width, even
+            // when every child inside it is fixed-width (a form):
+            // without this the frame shrinks to its widest child.
+            ui.set_min_width(ui.available_width());
+            add(ui);
+        });
 }
 
 /// A flat inset well (segmented track, log pane ground).
@@ -101,10 +107,13 @@ fn shelf_button(
         };
         ui.painter()
             .rect(rect, egui::Rounding::same(radius), fill, stroke);
-        let text_pos = ui
-            .layout()
-            .align_size_within_rect(galley.size(), rect)
-            .min;
+        // Centre the label manually: align_size_within_rect follows
+        // the PARENT layout's alignment, which left-aligns (and
+        // clips) the label when the button sits in a vertical stack.
+        let text_pos = egui::pos2(
+            rect.center().x - galley.size().x / 2.0,
+            rect.center().y - galley.size().y / 2.0,
+        );
         ui.painter().galley(text_pos, galley, text_color);
     }
     response

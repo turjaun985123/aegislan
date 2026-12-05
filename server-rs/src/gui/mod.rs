@@ -49,10 +49,18 @@ pub fn run() -> i32 {
         windows_sys::Win32::System::Console::FreeConsole();
     }
 
+    // CI capture mode gets a taller window so the hosting state
+    // (PIN boxes + QR plate) fits in one screenshot; normal use
+    // keeps the standard size.
+    let inner_size = if capture_mode() == CaptureMode::None {
+        [940.0, 680.0]
+    } else {
+        [940.0, 990.0]
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("AegisLAN")
-            .with_inner_size([940.0, 680.0])
+            .with_inner_size(inner_size)
             .with_min_inner_size([700.0, 520.0])
             .with_icon(std::sync::Arc::new(icon::window_icon())),
         ..Default::default()
@@ -484,11 +492,16 @@ impl eframe::App for AegisApp {
                         ));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let mut tab = self.tab();
-                        let options = [(Tab::Host, "Host"), (Tab::Connect, "Connect")];
-                        if widgets::segmented(ui, &mut tab, &options) {
-                            self.tab_is_connect = tab == Tab::Connect;
-                        }
+                        // The horizontal wrapper keeps the segments
+                        // in reading order (Host | Connect) inside
+                        // the right-aligned header slot.
+                        ui.horizontal(|ui| {
+                            let mut tab = self.tab();
+                            let options = [(Tab::Host, "Host"), (Tab::Connect, "Connect")];
+                            if widgets::segmented(ui, &mut tab, &options) {
+                                self.tab_is_connect = tab == Tab::Connect;
+                            }
+                        });
                     });
                 });
             });
