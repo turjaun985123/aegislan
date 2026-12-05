@@ -8,23 +8,26 @@ use crate::gui::theme;
 use crate::qr::QrCode;
 use eframe::egui;
 
-/// The shelf-bars window icon, rasterised from the master logo's
-/// documented 64-grid geometry: ground #1D140D with 14-unit corner
-/// radius; three book spines (clay, cream, tan) standing on the plank.
-pub fn window_icon() -> egui::IconData {
-    const S: usize = 64;
-    let mut rgba = vec![0u8; S * S * 4];
+/// The shelf-bars mark rasterised at `size` px from the master
+/// logo's documented 64-grid geometry: ground #1D140D with 14-unit
+/// corner radius; three book spines (clay, cream, tan) standing on
+/// the plank. Shared by the window icon (64) and the header logo
+/// texture (192) so the mark is identical everywhere.
+fn render_mark_rgba(size: usize) -> Vec<u8> {
+    let s = size;
+    let k = s as f32 / 64.0;
+    let mut rgba = vec![0u8; s * s * 4];
     let put = |rgba: &mut Vec<u8>, x: usize, y: usize, c: egui::Color32| {
-        let i = (y * S + x) * 4;
+        let i = (y * s + x) * 4;
         rgba[i] = c.r();
         rgba[i + 1] = c.g();
         rgba[i + 2] = c.b();
         rgba[i + 3] = c.a();
     };
     // Rounded-rect ground (radius 14 on the 64 grid).
-    for y in 0..S {
-        for x in 0..S {
-            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+    for y in 0..s {
+        for x in 0..s {
+            let (fx, fy) = ((x as f32 + 0.5) / k, (y as f32 + 0.5) / k);
             let cx = fx.clamp(14.0, 50.0);
             let cy = fy.clamp(14.0, 50.0);
             let d2 = (fx - cx) * (fx - cx) + (fy - cy) * (fy - cy);
@@ -34,14 +37,14 @@ pub fn window_icon() -> egui::IconData {
         }
     }
     // One logo rect, in 64-grid units (books have a 1.92 corner radius
-    // in the master; at 64 px a square corner is indistinguishable).
+    // in the master; at icon sizes a square corner is indistinguishable).
     let rect = |rgba: &mut Vec<u8>, x0: f32, y0: f32, w: f32, h: f32, c: egui::Color32| {
-        let xi = x0.round() as usize;
-        let yi = y0.round() as usize;
-        let xe = (x0 + w).round() as usize;
-        let ye = (y0 + h).round() as usize;
-        for y in yi..ye.min(S) {
-            for x in xi..xe.min(S) {
+        let xi = (x0 * k).round() as usize;
+        let yi = (y0 * k).round() as usize;
+        let xe = ((x0 + w) * k).round() as usize;
+        let ye = ((y0 + h) * k).round() as usize;
+        for y in yi..ye.min(s) {
+            for x in xi..xe.min(s) {
                 put(rgba, x, y, c);
             }
         }
@@ -50,11 +53,22 @@ pub fn window_icon() -> egui::IconData {
     rect(&mut rgba, 23.68, 10.24, 10.88, 40.96, theme::CREAM);
     rect(&mut rgba, 37.12, 23.04, 10.88, 28.16, theme::TAN);
     rect(&mut rgba, 5.12, 51.20, 53.76, 5.76, theme::PLANK);
+    rgba
+}
+
+/// The shelf-bars window icon (the mark at 64 px).
+pub fn window_icon() -> egui::IconData {
     egui::IconData {
-        rgba,
-        width: S as u32,
-        height: S as u32,
+        rgba: render_mark_rgba(64),
+        width: 64,
+        height: 64,
     }
+}
+
+/// The shelf-bars mark as an egui image for the app header (the
+/// mark at 192 px, shown small — crisp on hi-dpi).
+pub fn logo_image() -> egui::ColorImage {
+    egui::ColorImage::from_rgba_unmultiplied([192, 192], &render_mark_rgba(192))
 }
 
 /// Render a pairing payload as a crisp QR texture (ink modules on

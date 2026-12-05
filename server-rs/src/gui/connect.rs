@@ -102,8 +102,15 @@ pub fn http_request(
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let body = json_body.unwrap_or("");
+    // `X-AegisLAN: 1` is the API-client contract marker the server's
+    // CSRF gate requires on every state-changing request — the web
+    // UI (app.js) and the Android app (ApiClient) both send it; a
+    // POST without it is refused 403 CSRF_BLOCKED before the PIN is
+    // even looked at (the v2.5.2 Connect-tab field bug). It is sent
+    // on every request here, reads included, exactly as the web UI's
+    // fetch wrapper does.
     let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "{method} {path} HTTP/1.1\r\nHost: {}:{}\r\nX-AegisLAN: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         addr.host,
         addr.port,
         body.len(),
@@ -151,6 +158,9 @@ pub enum SignInOutcome {
 /// wording the user sees. Mirrors the server's own messages.
 pub fn auth_failure_message(status: u16, code: &str) -> String {
     match (status, code) {
+        (403, "CSRF_BLOCKED") => {
+            "The server rejected the request at its CSRF gate — this client is missing the X-AegisLAN request marker.".to_string()
+        }
         (401, _) => "That PIN is not correct.".to_string(),
         (429, _) => "Too many attempts — wait a little, then try again.".to_string(),
         (400, "PIN_REQUIRED") => "This server needs a PIN — enter it and try again.".to_string(),
@@ -464,6 +474,10 @@ mod tests {
         assert!(auth_failure_message(429, "RATE_LIMITED").contains("Too many attempts"));
         assert!(auth_failure_message(400, "PIN_REQUIRED").contains("needs a PIN"));
         assert!(auth_failure_message(500, "").contains("HTTP 500"));
+        // The v2.5.2 field bug's shape: a 403 from the CSRF gate gets
+        // its own wording, never the generic refusal.
+        assert!(auth_failure_message(403, "CSRF_BLOCKED").contains("CSRF gate"));
+        assert!(auth_failure_message(403, "OTHER").contains("HTTP 403"));
     }
 
     #[test]

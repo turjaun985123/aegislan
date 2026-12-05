@@ -2,7 +2,7 @@
 Type=Application
 Name=AegisLAN
 Comment=Private file vault for your local network
-Exec=aegislan --gui
+Exec=/usr/bin/aegislan --gui
 Icon=aegislan
 Terminal=false
 Categories=Network;FileTransfer;Utility;

@@ -100,7 +100,7 @@ fn ffi_lifecycle_health_status_pairing_and_web_ui() {
     // Health: the hosted instance answers like the binary does.
     let health = wait_for_health(port);
     assert!(health.contains("\"ok\":true"), "health body: {health}");
-    assert!(health.contains("\"version\":\"2.5.2\""), "health body: {health}");
+    assert!(health.contains("\"version\":\"2.6.0\""), "health body: {health}");
 
     // Status JSON: hosting, right port, a PIN was auto-generated.
     let status = take_string(aegis_status(handle)).expect("status string");

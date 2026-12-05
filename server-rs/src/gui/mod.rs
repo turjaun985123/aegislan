@@ -1,20 +1,28 @@
-//! Desktop GUI for the AegisLAN binary (v2.5.0): `aegislan --gui`
-//! (or `aegislan gui`) opens a window with the two faces of the
-//! Android app — a Host tab that runs the SAME `HostedServer` core
-//! the APK embeds, and a Connect tab that signs in to a server and
-//! hands the actual file management to the embedded web UI in the
-//! browser. Compiled only under the `gui` cargo feature and never
-//! for Android; the headless server is untouched.
+//! Desktop GUI for the AegisLAN binary (v2.5.0, design system
+//! v2.6.0): `aegislan --gui` (or `aegislan gui`) opens a window with
+//! the two faces of the Android app — a Host tab that runs the SAME
+//! `HostedServer` core the APK embeds, and a Connect tab that signs
+//! in to a server and hands the actual file management to the
+//! embedded web UI in the browser. Compiled only under the `gui`
+//! cargo feature and never for Android; the headless server is
+//! untouched.
+//!
+//! DESIGN RULE (docs/GUI-DESIGN.md): this file composes the Shelf
+//! components from `widgets.rs` and the tokens from `theme.rs` —
+//! it contains no raw colours and no ad-hoc widget styling of its
+//! own. A CI grep guard enforces that.
 
-mod connect;
-mod hostctl;
+pub mod connect;
+pub mod hostctl;
 mod icon;
 mod theme;
+mod widgets;
 
 use connect::{ConnectController, ConnectPhase, SignInOutcome};
 use eframe::egui;
-use hostctl::{phase_word, pretty_pin, HostController, HostPhase};
+use hostctl::{phase_word, HostController, HostPhase};
 use std::time::Duration;
+use widgets::TextInputOpts;
 
 /// Run the GUI. Returns the process exit code. Fails gracefully —
 /// a clear stderr line and a non-zero code, never a panic — when no
@@ -54,7 +62,12 @@ pub fn run() -> i32 {
         options,
         Box::new(|cc| {
             theme::apply(&cc.egui_ctx);
-            Ok(Box::new(AegisApp::default()))
+            let logo = cc.egui_ctx.load_texture(
+                "aegislan-logo",
+                icon::logo_image(),
+                egui::TextureOptions::LINEAR,
+            );
+            Ok(Box::new(AegisApp::new(logo)))
         }),
     ) {
         Ok(()) => 0,
@@ -71,16 +84,51 @@ enum Tab {
     Connect,
 }
 
-#[derive(Default)]
+/// CI screenshot hook (docs/GUI-DESIGN.md): with
+/// `AEGISLAN_GUI_CAPTURE=host` the app starts hosting its working
+/// directory on the first frame; with `=connect` it opens on the
+/// Connect tab and runs one LAN search. Inert in normal use — it
+/// exists so CI can render the real GUI under Xvfb deterministically.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CaptureMode {
+    None,
+    Host,
+    Connect,
+}
+
+fn capture_mode() -> CaptureMode {
+    match std::env::var("AEGISLAN_GUI_CAPTURE").as_deref() {
+        Ok("host") => CaptureMode::Host,
+        Ok("connect") => CaptureMode::Connect,
+        _ => CaptureMode::None,
+    }
+}
+
 struct AegisApp {
     tab_is_connect: bool,
     host: HostController,
     connect: ConnectController,
     qr_payload: Option<String>,
     qr_texture: Option<egui::TextureHandle>,
+    logo: egui::TextureHandle,
+    capture: CaptureMode,
+    capture_booted: bool,
 }
 
 impl AegisApp {
+    fn new(logo: egui::TextureHandle) -> Self {
+        AegisApp {
+            tab_is_connect: false,
+            host: HostController::default(),
+            connect: ConnectController::default(),
+            qr_payload: None,
+            qr_texture: None,
+            logo,
+            capture: capture_mode(),
+            capture_booted: false,
+        }
+    }
+
     fn tab(&self) -> Tab {
         if self.tab_is_connect {
             Tab::Connect
@@ -108,84 +156,105 @@ impl AegisApp {
         }
     }
 
+    fn capture_boot(&mut self) {
+        if self.capture_booted {
+            return;
+        }
+        self.capture_booted = true;
+        match self.capture {
+            CaptureMode::Host => {
+                if !self.host.is_hosting() {
+                    self.host.start();
+                }
+            }
+            CaptureMode::Connect => {
+                self.tab_is_connect = true;
+                self.connect.begin_search();
+            }
+            CaptureMode::None => {}
+        }
+    }
+
+    // -- Host tab ----------------------------------------------------------
+
     fn host_tab(&mut self, ui: &mut egui::Ui) {
         let hosting = self.host.is_hosting();
-        ui.heading("Host a vault");
-        ui.label(
-            egui::RichText::new(
-                "Share a folder on your local network. Other devices connect with the \
-                 AegisLAN app or a browser — the same server that runs in the Android app.",
-            )
-            .color(theme::MUTED),
+        widgets::page_header(
+            ui,
+            "Host a vault",
+            "Share a folder on your local network. Other devices connect with the \
+             AegisLAN app or a browser — the same server that runs in the Android app.",
         );
-        ui.add_space(6.0);
+        ui.add_space(theme::SPACE_L);
 
-        theme::card().show(ui, |ui| {
-            ui.label(egui::RichText::new("Vault folder").family(theme::strong_family()));
+        widgets::card(ui, |ui| {
+            widgets::section_title(ui, "Vault");
+            ui.add_space(theme::SPACE_S);
+            widgets::field_label(ui, "Vault folder");
+            ui.add_space(2.0);
             ui.horizontal(|ui| {
-                let field = egui::TextEdit::singleline(&mut self.host.root_dir)
-                    .desired_width(ui.available_width() - 110.0);
-                ui.add_enabled(!hosting, field);
-                if ui
-                    .add_enabled(!hosting, egui::Button::new("Browse…"))
-                    .clicked()
-                {
+                let field_w = (ui.available_width() - 104.0 - theme::SPACE_S).max(120.0);
+                widgets::text_input(
+                    ui,
+                    &mut self.host.root_dir,
+                    &TextInputOpts {
+                        width: field_w,
+                        enabled: !hosting,
+                        ..Default::default()
+                    },
+                );
+                if widgets::secondary_button(ui, "Browse…", !hosting).clicked() {
                     let dialog = rfd::FileDialog::new().set_title("Choose the folder to host");
                     if let Some(dir) = dialog.pick_folder() {
                         self.host.root_dir = dir.to_string_lossy().into_owned();
                     }
                 }
             });
-            ui.add_space(4.0);
+            ui.add_space(theme::SPACE_M);
+            widgets::field_label(ui, "Port");
+            ui.add_space(2.0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Port").family(theme::strong_family()));
-                let field = egui::TextEdit::singleline(&mut self.host.port_text).desired_width(76.0);
-                ui.add_enabled(!hosting, field);
-                ui.label(
-                    egui::RichText::new(
-                        "Used exactly as given — if the port is taken, hosting will not start.",
-                    )
-                    .color(theme::MUTED)
-                    .small(),
+                widgets::text_input(
+                    ui,
+                    &mut self.host.port_text,
+                    &TextInputOpts {
+                        width: 110.0,
+                        enabled: !hosting,
+                        mono: true,
+                        ..Default::default()
+                    },
+                );
+                widgets::hint_line(
+                    ui,
+                    "Used exactly as given — if the port is taken, hosting will not start.",
                 );
             });
-            ui.add_space(8.0);
+            ui.add_space(theme::SPACE_L);
             ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(phase_word(self.host.phase()))
-                        .family(theme::strong_family()),
-                );
+                widgets::status_line(ui, phase_word(self.host.phase()), None);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if hosting {
-                        if ui.button("Stop hosting").clicked() {
+                        if widgets::danger_button(ui, "Stop hosting", true).clicked() {
                             self.host.stop();
                         }
-                    } else {
-                        let start = egui::Button::new(
-                            egui::RichText::new("Start hosting").color(theme::CREAM),
-                        )
-                        .fill(theme::CLAY);
-                        if ui.add(start).clicked() {
-                            self.host.start();
-                        }
+                    } else if widgets::primary_button(ui, "Start hosting", true).clicked() {
+                        self.host.start();
                     }
                 });
             });
-            if let Some(err) = self.host.last_error() {
-                if self.host.phase() == HostPhase::Failed {
-                    ui.add_space(6.0);
-                    ui.label(
-                        egui::RichText::new(err.to_string())
-                            .family(theme::strong_family()),
-                    );
+            if self.host.phase() == HostPhase::Failed {
+                if let Some(err) = self.host.last_error() {
+                    let err = err.to_string();
+                    ui.add_space(theme::SPACE_M);
+                    widgets::notice_card(ui, &err, None);
                 }
             }
         });
 
         if hosting {
-            ui.add_space(10.0);
+            ui.add_space(theme::SPACE_L);
             self.host_status_card(ui);
-            ui.add_space(10.0);
+            ui.add_space(theme::SPACE_L);
             self.log_card(ui);
         }
     }
@@ -196,184 +265,159 @@ impl AegisApp {
         };
         let interfaces = crate::netutil::discover_lan_interfaces();
         let addresses = hostctl::address_lines(&interfaces, status.port, &status.url);
-        theme::card().show(ui, |ui| {
-            ui.label(
-                egui::RichText::new(format!("Sharing “{}”", status.root_name))
-                    .size(19.0)
-                    .family(theme::display_family()),
-            );
-            ui.label(egui::RichText::new(status.root_path.clone()).color(theme::MUTED).small());
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new("Address").family(theme::strong_family()));
+        widgets::card(ui, |ui| {
+            ui.label(theme::display(20.0, format!("Sharing “{}”", status.root_name)));
+            ui.label(theme::muted(12.5, status.root_path.clone()));
+            ui.add_space(theme::SPACE_M);
+            widgets::section_title(ui, "Address");
+            ui.add_space(theme::SPACE_S);
             for addr in &addresses {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(addr.clone())
-                            .family(egui::FontFamily::Monospace)
-                            .size(16.0),
-                    );
-                    if ui.small_button("Copy").clicked() {
+                    ui.label(theme::mono(15.5, addr.clone()));
+                    if widgets::small_button(ui, "Copy", true).clicked() {
                         ui.ctx().copy_text(addr.clone());
                     }
                 });
+                ui.add_space(2.0);
             }
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new("Pairing PIN").family(theme::strong_family()));
+            ui.add_space(theme::SPACE_S);
+            widgets::section_title(ui, "Pairing PIN");
+            ui.add_space(theme::SPACE_S);
+            widgets::pin_display(ui, &status.pin);
+            ui.add_space(theme::SPACE_S);
             ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(pretty_pin(&status.pin))
-                        .size(30.0)
-                        .family(egui::FontFamily::Monospace),
-                );
-                if ui.small_button("Copy").clicked() {
+                if widgets::small_button(ui, "Copy PIN", true).clicked() {
                     ui.ctx().copy_text(status.pin.clone());
                 }
-            });
-            ui.label(
-                egui::RichText::new(
+                widgets::hint_line(
+                    ui,
                     "Anyone on this network with the PIN can add, change and delete files \
                      in the shared folder. The PIN is fresh every time hosting starts.",
-                )
-                .color(theme::MUTED)
-                .small(),
+                );
+            });
+            ui.add_space(theme::SPACE_M);
+            widgets::qr_plate(
+                ui,
+                self.qr_texture.as_ref(),
+                "Scan with the AegisLAN app to pair — the code refreshes itself every few minutes.",
             );
-            if let Some(tex) = &self.qr_texture {
-                ui.add_space(8.0);
-                ui.vertical_centered(|ui| {
-                    ui.image(egui::load::SizedTexture::new(tex.id(), egui::vec2(232.0, 232.0)));
-                    ui.label(
-                        egui::RichText::new(
-                            "Scan with the AegisLAN app to pair — the code refreshes itself every few minutes.",
-                        )
-                        .color(theme::MUTED)
-                        .small(),
-                    );
-                });
-            }
         });
     }
 
     fn log_card(&mut self, ui: &mut egui::Ui) {
-        theme::card().show(ui, |ui| {
-            ui.label(egui::RichText::new("Server log").family(theme::strong_family()));
-            ui.add_space(4.0);
-            let text = self.host.logs().join("\n");
-            egui::ScrollArea::vertical()
-                .max_height(180.0)
-                .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(text)
-                                .family(egui::FontFamily::Monospace)
-                                .size(12.0),
-                        )
-                        .wrap(),
-                    );
-                });
+        let lines: Vec<String> = self.host.logs().to_vec();
+        widgets::card(ui, |ui| {
+            widgets::section_title(ui, "Server log");
+            ui.add_space(theme::SPACE_S);
+            widgets::log_pane(ui, &lines, 170.0);
         });
     }
 
-    fn connect_tab(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Connect to a server");
-        ui.label(
-            egui::RichText::new(
-                "Sign in here, then open the full file manager in your browser — \
-                 it is the same web app the server shows everyone.",
-            )
-            .color(theme::MUTED),
-        );
-        ui.add_space(6.0);
+    // -- Connect tab ---------------------------------------------------------
 
-        theme::card().show(ui, |ui| {
+    fn connect_tab(&mut self, ui: &mut egui::Ui) {
+        widgets::page_header(
+            ui,
+            "Connect to a server",
+            "Sign in here, then open the full file manager in your browser — \
+             it is the same web app the server shows everyone.",
+        );
+        ui.add_space(theme::SPACE_L);
+
+        widgets::card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new("Servers on this network").family(theme::strong_family()),
-                );
+                widgets::section_title(ui, "Servers on this network");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let label = if self.connect.searching {
                         "Searching…"
                     } else {
                         "Search the LAN"
                     };
-                    if ui
-                        .add_enabled(!self.connect.searching, egui::Button::new(label))
-                        .clicked()
-                    {
+                    if widgets::small_button(ui, label, !self.connect.searching).clicked() {
                         self.connect.begin_search();
                     }
                 });
             });
+            ui.add_space(theme::SPACE_S);
             if self.connect.discovered.is_empty() {
-                ui.label(
-                    egui::RichText::new(
-                        "None heard yet. Search, or type the address below.",
-                    )
-                    .color(theme::MUTED)
-                    .small(),
+                widgets::empty_state(
+                    ui,
+                    "No servers heard yet",
+                    "Search the LAN, or type the address below.",
+                    None,
                 );
             } else {
                 let mut use_index: Option<usize> = None;
+                let last = self.connect.discovered.len() - 1;
                 for (i, server) in self.connect.discovered.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(server.hostname.clone())
-                                .family(theme::strong_family()),
+                    let resp = widgets::list_row(ui, 52.0, |ui| {
+                        ui.label(theme::display(16.0, server.hostname.clone()));
+                        ui.label(theme::muted(13.5, format!("— {}", server.root_name)));
+                        ui.label(theme::mono(13.0, server.url.clone()).color(theme::MUTED));
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                ui.label(theme::strong(13.5, "Use").color(theme::CLAY));
+                            },
                         );
-                        ui.label(
-                            egui::RichText::new(format!("— {}", server.root_name))
-                                .color(theme::MUTED),
-                        );
-                        ui.label(
-                            egui::RichText::new(server.url.clone())
-                                .family(egui::FontFamily::Monospace)
-                                .color(theme::MUTED),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Use").clicked() {
-                                use_index = Some(i);
-                            }
-                        });
                     });
+                    if resp.clicked() {
+                        use_index = Some(i);
+                    }
+                    if i != last {
+                        widgets::row_separator(ui);
+                    }
                 }
                 if let Some(i) = use_index {
                     self.connect.use_discovered(i);
                 }
             }
         });
-        ui.add_space(10.0);
+        ui.add_space(theme::SPACE_L);
 
-        theme::card().show(ui, |ui| {
-            ui.label(egui::RichText::new("Server address").family(theme::strong_family()));
-            ui.add(
-                egui::TextEdit::singleline(&mut self.connect.address)
-                    .hint_text("192.168.0.101:8080")
-                    .desired_width(320.0),
+        widgets::card(ui, |ui| {
+            widgets::section_title(ui, "Sign in");
+            ui.add_space(theme::SPACE_S);
+            widgets::text_field(
+                ui,
+                "Server address",
+                &mut self.connect.address,
+                &TextInputOpts {
+                    hint: Some("192.168.0.101:8080".to_string()),
+                    width: 340.0,
+                    ..Default::default()
+                },
+                None,
             );
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new("Pairing PIN").family(theme::strong_family()));
-            ui.add(
-                egui::TextEdit::singleline(&mut self.connect.pin)
-                    .password(true)
-                    .hint_text("The server's 6-digit PIN")
-                    .desired_width(320.0),
+            ui.add_space(theme::SPACE_M);
+            widgets::text_field(
+                ui,
+                "Pairing PIN",
+                &mut self.connect.pin,
+                &TextInputOpts {
+                    hint: Some("The server's 6-digit PIN".to_string()),
+                    password: true,
+                    mono: true,
+                    width: 340.0,
+                    ..Default::default()
+                },
+                None,
             );
-            ui.add_space(8.0);
+            ui.add_space(theme::SPACE_L);
             let working = self.connect.phase == ConnectPhase::Working;
-            let sign_in = egui::Button::new(egui::RichText::new("Sign in").color(theme::CREAM))
-                .fill(theme::CLAY);
-            if ui.add_enabled(!working, sign_in).clicked() {
+            if widgets::primary_button(ui, "Sign in", !working).clicked() {
                 self.connect.begin_sign_in();
             }
             match &self.connect.phase {
                 ConnectPhase::Idle => {}
                 ConnectPhase::Working => {
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new("Signing in…").color(theme::MUTED));
+                    ui.add_space(theme::SPACE_M);
+                    widgets::status_line(ui, "Signing in…", None);
                 }
                 ConnectPhase::Done(SignInOutcome::Failed(msg)) => {
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new(msg.clone()).family(theme::strong_family()));
+                    let msg = msg.clone();
+                    ui.add_space(theme::SPACE_M);
+                    widgets::notice_card(ui, &msg, None);
                 }
                 ConnectPhase::Done(outcome) => {
                     // Clone out of the phase first: opening the browser
@@ -389,26 +433,20 @@ impl AegisApp {
                         SignInOutcome::Failed(_) => None,
                     };
                     if let Some((label, url, signed_in)) = data {
-                        ui.add_space(6.0);
+                        ui.add_space(theme::SPACE_M);
                         let headline = if signed_in {
                             format!("Signed in to {label}.")
                         } else {
                             format!("Connected to {label} — no PIN needed for browsing.")
                         };
-                        ui.label(egui::RichText::new(headline).family(theme::strong_family()));
-                        ui.horizontal(|ui| {
-                            if ui.button("Open in browser").clicked() {
-                                if let Err(e) = connect::open_browser(&url) {
-                                    self.connect.phase =
-                                        ConnectPhase::Done(SignInOutcome::Failed(e));
-                                }
+                        widgets::notice_card(ui, &headline, Some(&url));
+                        ui.add_space(theme::SPACE_M);
+                        if widgets::secondary_button(ui, "Open in browser", true).clicked() {
+                            if let Err(e) = connect::open_browser(&url) {
+                                self.connect.phase =
+                                    ConnectPhase::Done(SignInOutcome::Failed(e));
                             }
-                            ui.label(
-                                egui::RichText::new(url)
-                                    .family(egui::FontFamily::Monospace)
-                                    .color(theme::MUTED),
-                            );
-                        });
+                        }
                     }
                 }
             }
@@ -421,44 +459,56 @@ impl eframe::App for AegisApp {
         self.host.poll();
         self.connect.poll();
         self.sync_qr(ctx);
+        self.capture_boot();
 
-        egui::TopBottomPanel::top("header").show(ctx, |ui| {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new("AegisLAN")
-                        .size(27.0)
-                        .family(theme::display_family()),
-                );
-                ui.label(
-                    egui::RichText::new(format!("Desktop · v{}", crate::config::APP_VERSION))
-                        .color(theme::MUTED),
-                );
+        // AppShell: paper header band — shelf-bars logo, Fraunces
+        // wordmark, version, and the segmented Host | Connect switch.
+        egui::TopBottomPanel::top("header")
+            .frame(
+                egui::Frame::none()
+                    .fill(theme::PAPER)
+                    .inner_margin(egui::Margin::symmetric(theme::SPACE_XL, theme::SPACE_M)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.image(egui::load::SizedTexture::new(
+                        self.logo.id(),
+                        egui::vec2(40.0, 40.0),
+                    ));
+                    ui.add_space(theme::SPACE_S);
+                    ui.vertical(|ui| {
+                        ui.label(theme::display(24.0, "AegisLAN"));
+                        ui.label(theme::muted(
+                            12.0,
+                            format!("Desktop · v{}", crate::config::APP_VERSION),
+                        ));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let mut tab = self.tab();
+                        let options = [(Tab::Host, "Host"), (Tab::Connect, "Connect")];
+                        if widgets::segmented(ui, &mut tab, &options) {
+                            self.tab_is_connect = tab == Tab::Connect;
+                        }
+                    });
+                });
             });
-            ui.horizontal(|ui| {
-                let mut tab = self.tab();
-                ui.selectable_value(&mut tab, Tab::Host, egui::RichText::new("Host").size(16.0));
-                ui.selectable_value(
-                    &mut tab,
-                    Tab::Connect,
-                    egui::RichText::new("Connect").size(16.0),
-                );
-                self.tab_is_connect = tab == Tab::Connect;
-            });
-            ui.add_space(4.0);
-        });
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.add_space(6.0);
-                if self.tab_is_connect {
-                    self.connect_tab(ui);
-                } else {
-                    self.host_tab(ui);
-                }
-                ui.add_space(12.0);
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none()
+                    .fill(theme::PAPER)
+                    .inner_margin(egui::Margin::symmetric(theme::SPACE_XL, theme::SPACE_L)),
+            )
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    if self.tab_is_connect {
+                        self.connect_tab(ui);
+                    } else {
+                        self.host_tab(ui);
+                    }
+                    ui.add_space(theme::SPACE_XL);
+                });
             });
-        });
 
         // Keep timers alive while anything is in flight: the log
         // pane and QR cadence while hosting, worker results while
