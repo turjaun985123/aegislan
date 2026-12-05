@@ -72,39 +72,39 @@ constants.**
 | `empty_state` | Fraunces title + muted body + optional action |
 | `log_pane` | Audit lines in a mono inset well, sticks to the newest line |
 | `segmented` | Host \| Connect switch: inset track, selected segment an ink pill with paper text |
-| `logo_medallion` | The header's shelf-bars mark; in the Rich variant it sits on a card plate ringed in clay |
+| `logo_medallion` | The header's shelf-bars mark, on a card plate ringed in clay |
 
-Component visuals that a design variant moves (card depth, button
-gradient, PIN box treatment, header band, rhythm) are read from
-`theme::Params` — see "Design variants" below.
+Component visuals (card depth, button gradient, PIN box treatment,
+header treatment, rhythm) are read from `theme::Params` — see
+"The shipped theme" below.
 
 Buttons are painted by the kit itself, not `egui::Button`: a stock
 Button given a custom fill loses all hover/press feedback (its fill
 overrides the state visuals), so `shelf_button` paints idle /
 hovered / pressed / disabled from the tokens directly.
 
-## Design variants (round 2 — pick pending)
+## The shipped theme — "Shelf Rich" (round 2 pick, v2.7.0)
 
 The v2.6.0 look was judged "still needs improvement", so round 2
-renders three candidate parameter sets for a screenshot pick
-before anything ships. The switch is the env var
-`AEGISLAN_GUI_VARIANT`:
+rendered three candidate parameter sets — **Shelf Rich**, Shelf
+Bold and Shelf Airy — as real CI screenshots next to the v2.6.0
+look. **The user picked A, "Shelf Rich" (2026-12-06)**, and v2.7.0
+folded it in as the one shipped theme: the round-2 runtime switch
+(`AEGISLAN_GUI_VARIANT`) and the unpicked parameter sets were
+removed from the shipped code; they survive on the
+`design-gui-round2` branch and in git history.
 
-| Value | Name | What moves |
-|---|---|---|
-| unset / anything else | **Current** | The shipped v2.6.0 look, unchanged |
-| `A` / `rich` | **Shelf Rich** | Header plate: logo medallion (card plate, clay ring) + 30px wordmark + rule under the header; cards two-layer (deeper shadow + inner top highlight, 20 padding); section titles gain a small clay rule; primary button gets a subtle vertical clay gradient and a deeper press; PIN boxes taller (58) with an inset line; QR plate carries the shelf-bars mark under the code; log pane on a deeper paper tone; section gaps loosen to 24 |
-| `B` / `bold` | **Shelf Bold** | Header band inverts to ink (paper subtitle, bright-clay wordmark); type +2 headings / +1 body; chunkier components (button radius 12, height 44, taller fields); segmented = ink pill on a paper track; cards flat (no shadow) with stronger 1.5px hairlines; PIN boxes ink-outlined |
-| `C` / `airy` | **Shelf Airy** | Whitespace up (section gaps 32, card padding 24, page margins 32); softer hairlines; cards faded toward paper; smaller headings (22); slimmer primary (34); header shrinks to one quiet row (28px mark, 20px wordmark, no version line); log pane fades to the paper tone |
-
-A variant is **only** a `theme::Params` value (`theme.rs`):
-components read the parameters they need, screens never branch on
-the variant, and the palette stays the approved Shelf language in
-all four. Captures of all four looks are produced by the
-`gui-variants.yml` workflow (Xvfb, same pipeline as below) and
-kept with the goal's design files. The switch is a review tool,
-not a user setting; whichever look is picked will be folded back
-into the default tokens when it ships.
+What Rich moves, relative to the v2.6.0 base (all of it is just
+the one `theme::Params` value in `theme.rs` — components read the
+parameters, screens carry no styling of their own): header plate
+with the logo medallion (card plate, clay ring), a 30px wordmark
+and a rule under the header; cards two-layer (deeper shadow +
+inner top highlight, 20px padding); section titles gain a small
+clay rule; the primary button gets a subtle vertical clay
+gradient and a deeper press; PIN boxes taller (58px) with an
+inset line; the QR plate carries the shelf-bars mark under the
+code; the log pane sits on a deeper paper tone; section gaps
+loosen to 24px.
 
 ## CI screenshot hook
 

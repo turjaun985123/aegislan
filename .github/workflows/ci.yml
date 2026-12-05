@@ -93,7 +93,7 @@ jobs:
           SIZE_KB=$(du -sk "$PKG/usr" | cut -f1)
           cat > "$PKG/DEBIAN/control" <<EOF
           Package: aegislan
-          Version: 2.6.0
+          Version: 2.7.0
           Section: net
           Priority: optional
           Architecture: amd64
@@ -107,16 +107,16 @@ jobs:
            with the AegisLAN app or any browser.
           EOF
           mkdir -p dist
-          dpkg-deb --build "$PKG" dist/aegislan_2.6.0_amd64.deb
-          sha256sum dist/aegislan_2.6.0_amd64.deb > dist/aegislan_2.6.0_amd64.deb.sha256
+          dpkg-deb --build "$PKG" dist/aegislan_2.7.0_amd64.deb
+          sha256sum dist/aegislan_2.7.0_amd64.deb > dist/aegislan_2.7.0_amd64.deb.sha256
           ls -l dist/
 
       - name: Verify .deb (metadata, contents, extracted binary runs)
         run: |
-          dpkg-deb --info dist/aegislan_2.6.0_amd64.deb
-          dpkg-deb --contents dist/aegislan_2.6.0_amd64.deb
+          dpkg-deb --info dist/aegislan_2.7.0_amd64.deb
+          dpkg-deb --contents dist/aegislan_2.7.0_amd64.deb
           rm -rf deb-root && mkdir deb-root
-          dpkg-deb -x dist/aegislan_2.6.0_amd64.deb deb-root
+          dpkg-deb -x dist/aegislan_2.7.0_amd64.deb deb-root
           deb-root/usr/bin/aegislan --version
           if ldd deb-root/usr/bin/aegislan | grep -q "not found"; then echo "::error::unresolved libraries in the packaged binary" >&2; ldd deb-root/usr/bin/aegislan; exit 1; fi
           grep -q "Exec=/usr/bin/aegislan --gui" deb-root/usr/share/applications/aegislan.desktop
@@ -206,8 +206,8 @@ jobs:
             dist/aegislan-linux-x86_64
             dist/aegislan-linux-x86_64.tar.gz
             dist/aegislan-linux-x86_64.sha256
-            dist/aegislan_2.6.0_amd64.deb
-            dist/aegislan_2.6.0_amd64.deb.sha256
+            dist/aegislan_2.7.0_amd64.deb
+            dist/aegislan_2.7.0_amd64.deb.sha256
           if-no-files-found: error
 
   server-android-lib:
@@ -503,7 +503,7 @@ jobs:
           SIZE_KB=$(du -sk "$PKG/usr" | cut -f1)
           cat > "$PKG/DEBIAN/control" <<EOF
           Package: aegislan
-          Version: 2.6.0
+          Version: 2.7.0
           Section: net
           Priority: optional
           Architecture: arm64
@@ -517,16 +517,16 @@ jobs:
            with the AegisLAN app or any browser.
           EOF
           mkdir -p dist
-          dpkg-deb --build "$PKG" dist/aegislan_2.6.0_arm64.deb
-          sha256sum dist/aegislan_2.6.0_arm64.deb > dist/aegislan_2.6.0_arm64.deb.sha256
+          dpkg-deb --build "$PKG" dist/aegislan_2.7.0_arm64.deb
+          sha256sum dist/aegislan_2.7.0_arm64.deb > dist/aegislan_2.7.0_arm64.deb.sha256
           ls -l dist/
 
       - name: Verify .deb (metadata, contents, extracted binary runs)
         run: |
-          dpkg-deb --info dist/aegislan_2.6.0_arm64.deb
-          dpkg-deb --contents dist/aegislan_2.6.0_arm64.deb
+          dpkg-deb --info dist/aegislan_2.7.0_arm64.deb
+          dpkg-deb --contents dist/aegislan_2.7.0_arm64.deb
           rm -rf deb-root && mkdir deb-root
-          dpkg-deb -x dist/aegislan_2.6.0_arm64.deb deb-root
+          dpkg-deb -x dist/aegislan_2.7.0_arm64.deb deb-root
           deb-root/usr/bin/aegislan --version
           if ldd deb-root/usr/bin/aegislan | grep -q "not found"; then echo "::error::unresolved libraries in the packaged binary" >&2; ldd deb-root/usr/bin/aegislan; exit 1; fi
           grep -q "Exec=/usr/bin/aegislan --gui" deb-root/usr/share/applications/aegislan.desktop
@@ -546,8 +546,8 @@ jobs:
           path: |
             dist/aegislan-linux-arm64.tar.gz
             dist/aegislan-linux-arm64.sha256
-            dist/aegislan_2.6.0_arm64.deb
-            dist/aegislan_2.6.0_arm64.deb.sha256
+            dist/aegislan_2.7.0_arm64.deb
+            dist/aegislan_2.7.0_arm64.deb.sha256
           if-no-files-found: error
 
   server-macos:
@@ -840,8 +840,8 @@ jobs:
             aegislan-android/aegislan-android-arm64-v8a.apk \
             aegislan-android/aegislan-android-armeabi-v7a.apk \
             aegislan-android/aegislan-android-universal.apk \
-            aegislan-linux/aegislan_2.6.0_amd64.deb \
-            aegislan-linux-arm64/aegislan_2.6.0_arm64.deb \
+            aegislan-linux/aegislan_2.7.0_amd64.deb \
+            aegislan-linux-arm64/aegislan_2.7.0_arm64.deb \
             aegislan-windows/aegislan-windows-x86_64-setup.exe \
             aegislan-macos-arm64/aegislan-macos-arm64.dmg ; do
             sha256sum "$f" | sed 's| .*/|  |' >> SHA256SUMS
@@ -859,8 +859,8 @@ jobs:
             | Android phone, modern 64-bit (almost all phones since ~2017) | `aegislan-android-arm64-v8a.apk` |
             | Android phone, older 32-bit only | `aegislan-android-armeabi-v7a.apk` |
             | Android phone, not sure | `aegislan-android-universal.apk` |
-            | Linux PC (Intel/AMD 64-bit) — installer | `aegislan_2.6.0_amd64.deb` |
-            | Linux ARM64 (Raspberry Pi, ARM servers) — installer | `aegislan_2.6.0_arm64.deb` |
+            | Linux PC (Intel/AMD 64-bit) — installer | `aegislan_2.7.0_amd64.deb` |
+            | Linux ARM64 (Raspberry Pi, ARM servers) — installer | `aegislan_2.7.0_arm64.deb` |
             | Windows PC (64-bit) — installer | `aegislan-windows-x86_64-setup.exe` |
             | macOS (Apple Silicon) — installer | `aegislan-macos-arm64.dmg` |
             | Linux PC (Intel/AMD 64-bit) — portable | `aegislan-linux-x86_64.tar.gz` |
@@ -871,38 +871,38 @@ jobs:
 
             All APKs are signed with the same release key as v2.0.0 and update it in place.
 
-            ## New in v2.6.0 — the GUI gets a real design system
+            ## New in v2.7.0 — the GUI wears Shelf Rich
 
-            The v2.5.x desktop GUI was stock egui widgets in Shelf
-            colours, and it looked it. v2.6.0 rebuilds it on a proper
-            Shelf **component kit** (docs/GUI-DESIGN.md): design
-            tokens (palette, spacing scale, radii, one card shadow,
-            Fraunces/Instrument Sans/Plex Mono type roles) and a
-            component library — cards, clay primary buttons with real
+            v2.6.0 gave the desktop GUI a real Shelf design system
+            (component kit + tokens), but the look was still judged
+            too plain. Three richer parameter sets were rendered in
+            CI as real screenshots — **Shelf Rich**, Shelf Bold and
+            Shelf Airy — and Shelf Rich is the one that was picked.
+            It is now the shipped theme (the only one; the review
+            switch is gone): a clay-ringed logo medallion and a 30px
+            Fraunces wordmark with a rule under the header, two-layer
+            cards (deeper soft shadow + an inner top highlight),
+            section titles with a small clay rule, a primary button
+            with a subtle vertical clay gradient and a deeper press,
+            taller PIN boxes (58px) with an inset line, the
+            shelf-bars mark under the pairing QR, a deeper log-pane
+            tone, and a looser 24px layout rhythm. Same features,
+            same behaviour — the window is now finished, not just
+            designed.
+
+            **Carried from v2.6.0 (still in):** the component kit
+            itself (cards, hand-painted buttons with real
             hover/press states, labelled fields with a clay focus
-            ring, the PIN in digit boxes like the Android app, the
-            pairing QR on a white plate, discovery list rows, notice
-            cards, a log pane, and a segmented Host | Connect switch
-            under a shelf-bars header. Same features, same behaviour —
-            the window is now designed, not defaulted. Screenshots
-            rendered in CI are attached to the CI run (gui-screenshots
-            artifact).
-
-            **Also fixed in v2.6.0:**
-            - **Connect tab sign-in (403):** signing in from the
-              desktop GUI failed with "The server refused the sign-in
-              (HTTP 403)" even with the correct PIN. The server's CSRF
-              gate requires the `X-AegisLAN: 1` marker header on
-              state-changing requests — the web UI and the Android app
-              send it, the GUI's client did not. The GUI now sends it
-              (the server check itself is unchanged), and a CI
-              integration test signs in through the GUI's own code
-              path so it cannot regress.
-            - **.deb desktop icon:** the applications-menu entry now
-              launches `/usr/bin/aegislan --gui` by absolute path. A
-              stale `~/.local/bin` install from the old install script
-              could shadow the bare `aegislan` name and silently open
-              the old headless binary instead of the GUI.
+            ring, discovery list rows, notice cards, log pane,
+            segmented Host | Connect switch); the **Connect tab
+            sign-in fix** — the GUI's client now sends the
+            `X-AegisLAN: 1` marker the server's CSRF gate requires,
+            so signing in no longer fails with HTTP 403 (the server
+            check is unchanged, and a CI integration test guards the
+            GUI's sign-in path); and the **.deb desktop icon fix** —
+            the menu entry launches `/usr/bin/aegislan --gui` by
+            absolute path, so a stale `~/.local/bin` install can no
+            longer shadow it.
 
             The desktop binary is both the CLI server and a desktop
             app, like the Android APK: run `aegislan --gui` (or
@@ -912,11 +912,9 @@ jobs:
             tab (find servers on the LAN, sign in with the PIN, then
             open the full web file manager in your browser). Running
             it with no arguments in a terminal is still the headless
-            server, exactly as before. (v2.5.1/v2.5.2 packaging fixes
-            from the first GUI release are all carried forward —
-            see those releases' notes.)
+            server, exactly as before.
 
-            **Install — Linux (.deb):** `sudo dpkg -i aegislan_2.6.0_amd64.deb`
+            **Install — Linux (.deb):** `sudo dpkg -i aegislan_2.7.0_amd64.deb`
             (or `_arm64.deb`). This puts `aegislan` in /usr/bin and an
             "AegisLAN" entry in your applications menu.
             **Install — Windows:** run `aegislan-windows-x86_64-setup.exe`
@@ -933,7 +931,7 @@ jobs:
             or allow it under System Settings → Privacy & Security.
 
             The Android app is a version-only passenger in this
-            release (2.6.0 / codes 1014·2014·3014, no behaviour change).
+            release (2.7.0 / codes 1015·2015·3015, no behaviour change).
             New in v2.4.1: hosting a folder you pick from shared storage
             (such as Download) now works on Android 11+ — the Host screen
             asks you to grant "All files access" in system settings,
@@ -965,10 +963,10 @@ jobs:
             release/aegislan-android/aegislan-android-armeabi-v7a.apk
             release/aegislan-android/aegislan-android-universal.apk
             release/aegislan-android/android-apks.sha256
-            release/aegislan-linux/aegislan_2.6.0_amd64.deb
-            release/aegislan-linux/aegislan_2.6.0_amd64.deb.sha256
-            release/aegislan-linux-arm64/aegislan_2.6.0_arm64.deb
-            release/aegislan-linux-arm64/aegislan_2.6.0_arm64.deb.sha256
+            release/aegislan-linux/aegislan_2.7.0_amd64.deb
+            release/aegislan-linux/aegislan_2.7.0_amd64.deb.sha256
+            release/aegislan-linux-arm64/aegislan_2.7.0_arm64.deb
+            release/aegislan-linux-arm64/aegislan_2.7.0_arm64.deb.sha256
             release/aegislan-windows/aegislan-windows-x86_64-setup.exe
             release/aegislan-windows/aegislan-windows-x86_64-setup.exe.sha256
             release/aegislan-macos-arm64/aegislan-macos-arm64.dmg

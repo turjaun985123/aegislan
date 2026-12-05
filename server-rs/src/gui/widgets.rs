@@ -18,7 +18,7 @@ use eframe::egui::{Align, Layout, Sense};
 /// A Shelf card: warm surface fill, hairline border, soft shadow,
 /// 14px corners, generous padding. All screen sections live in one.
 /// Fill, border, radius, padding and shadow all come from the
-/// active variant's parameters (theme.rs); the Rich variant adds
+/// the theme parameters (theme.rs); the shipped theme adds
 /// the second depth layer — a 1px highlight along the inner top
 /// edge — on top of the shadow.
 pub fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
@@ -54,7 +54,7 @@ pub fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     }
 }
 
-/// The log pane's inset well (ground colour is a variant parameter).
+/// The log pane's inset well (ground colour is a theme parameter).
 fn log_frame() -> egui::Frame {
     egui::Frame::none()
         .fill(theme::params().log_fill)
@@ -62,7 +62,7 @@ fn log_frame() -> egui::Frame {
         .inner_margin(egui::Margin::same(theme::SPACE_S))
 }
 
-/// The segmented control's track well (a variant parameter).
+/// The segmented control's track well (a theme parameter).
 fn track_frame() -> egui::Frame {
     egui::Frame::none()
         .fill(theme::params().track_fill)
@@ -74,7 +74,7 @@ fn track_frame() -> egui::Frame {
 // Headings
 
 /// Small-caps muted section label inside a card. Pass the text in
-/// any case; it is rendered upper-case. The Rich variant precedes
+/// any case; it is rendered upper-case. The shipped theme precedes
 /// the label with a small clay rule.
 pub fn section_title(ui: &mut egui::Ui, text: &str) {
     let label = theme::strong(12.0, text.to_uppercase()).color(theme::MUTED);
@@ -94,7 +94,7 @@ pub fn section_title(ui: &mut egui::Ui, text: &str) {
 }
 
 /// Page heading: Fraunces title + muted intro line. The title size
-/// is a variant parameter (Bold larger, Airy smaller).
+/// is a theme parameter.
 pub fn page_header(ui: &mut egui::Ui, title: &str, intro: &str) {
     ui.label(theme::display(theme::params().page_title_size, title));
     ui.add_space(theme::SPACE_XS);
@@ -184,7 +184,7 @@ fn shelf_button(
 }
 
 /// The primary action (clay fill). At most one per card. Height
-/// and radius are variant parameters; the Rich variant adds the
+/// and radius are theme parameters; the shipped theme adds the
 /// gradient wash and the deeper press shade.
 pub fn primary_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
     let p = theme::params();
@@ -482,10 +482,10 @@ pub fn qr_plate(
                     }
                 }
                 if p.qr_caption_mark {
-                    // Rich: the shelf-bars mark centred under the
-                    // code, inside the plate — the plate's caption
-                    // area carries the brand, the text caption stays
-                    // below the plate as in every variant.
+                    // The shelf-bars mark centred under the code,
+                    // inside the plate — the plate's caption area
+                    // carries the brand; the text caption stays
+                    // below the plate.
                     if let Some(mark) = mark {
                         ui.add_space(theme::SPACE_S);
                         ui.vertical_centered(|ui| {
@@ -568,8 +568,7 @@ pub fn list_row(
     response
 }
 
-/// A hairline divider between rows (also the header rule in the
-/// Rich variant).
+/// A hairline divider between rows (also the header rule).
 pub fn row_separator(ui: &mut egui::Ui) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 1.0), Sense::hover());
@@ -675,9 +674,8 @@ pub fn segmented<T: Copy + PartialEq>(
 }
 
 // ---------------------------------------------------------------------------
-// LogoMedallion — the shelf-bars mark in the AppShell header. In
-// the Rich variant it sits on a card plate ringed in clay (the
-// "medallion"); in every other variant it is the bare mark.
+// LogoMedallion — the shelf-bars mark in the AppShell header,
+// on a card plate ringed in clay (the "medallion").
 
 pub fn logo_medallion(ui: &mut egui::Ui, texture: &egui::TextureHandle, size: f32) {
     let p = theme::params();

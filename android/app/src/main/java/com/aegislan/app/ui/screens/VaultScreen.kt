@@ -2592,7 +2592,7 @@ private fun SettingsTab(
         }
         Spacer(Modifier.height(16.dp))
         Text(
-            "AegisLAN 2.6.0 · Rust server · Jetpack Compose client",
+            "AegisLAN 2.7.0 · Rust server · Jetpack Compose client",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.fillMaxWidth(),

@@ -1,5 +1,6 @@
 //! Desktop GUI for the AegisLAN binary (v2.5.0, design system
-//! v2.6.0): `aegislan --gui` (or `aegislan gui`) opens a window with
+//! v2.6.0, "Shelf Rich" theme v2.7.0): `aegislan --gui` (or
+//! `aegislan gui`) opens a window with
 //! the two faces of the Android app — a Host tab that runs the SAME
 //! `HostedServer` core the APK embeds, and a Connect tab that signs
 //! in to a server and hands the actual file management to the
@@ -12,11 +13,12 @@
 //! it contains no raw colours and no ad-hoc widget styling of its
 //! own. A CI grep guard enforces that.
 //!
-//! DESIGN VARIANTS (round 2): `AEGISLAN_GUI_VARIANT` selects a
-//! token/layout parameter set in `theme.rs` (`Current` = the
-//! shipped v2.6.0 look; `Rich` / `Bold` / `Airy` are the round-2
-//! candidates). The screens below are variant-agnostic — they read
-//! parameters, never branch on the variant.
+//! THEME (v2.7.0): the shipped look is "Shelf Rich" — parameter
+//! set A of the round-2 design review, picked by the user from
+//! real renders. `theme.rs` holds that one parameter set; the
+//! screens below read parameters and carry no styling of their
+//! own. (The round-2 switch and the unpicked sets live on the
+//! `design-gui-round2` branch.)
 
 pub mod connect;
 pub mod hostctl;
@@ -478,9 +480,9 @@ impl eframe::App for AegisApp {
 
         // AppShell: header band — shelf-bars logo, Fraunces
         // wordmark, version, and the segmented Host | Connect
-        // switch. Its fill, sizes and optional extras (medallion
-        // ring, rule underneath, hidden version line) are the
-        // active design variant's parameters (theme.rs).
+        // switch. Its fill, sizes and extras (medallion ring,
+        // rule underneath, version line) are the theme's
+        // parameters (theme.rs).
         let hp = theme::params();
         egui::TopBottomPanel::top("header")
             .frame(
