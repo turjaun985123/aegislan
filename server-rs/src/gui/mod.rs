@@ -11,6 +11,12 @@
 //! components from `widgets.rs` and the tokens from `theme.rs` —
 //! it contains no raw colours and no ad-hoc widget styling of its
 //! own. A CI grep guard enforces that.
+//!
+//! DESIGN VARIANTS (round 2): `AEGISLAN_GUI_VARIANT` selects a
+//! token/layout parameter set in `theme.rs` (`Current` = the
+//! shipped v2.6.0 look; `Rich` / `Bold` / `Airy` are the round-2
+//! candidates). The screens below are variant-agnostic — they read
+//! parameters, never branch on the variant.
 
 pub mod connect;
 pub mod hostctl;
@@ -193,7 +199,7 @@ impl AegisApp {
             "Share a folder on your local network. Other devices connect with the \
              AegisLAN app or a browser — the same server that runs in the Android app.",
         );
-        ui.add_space(theme::SPACE_L);
+        ui.add_space(theme::params().section_gap);
 
         widgets::card(ui, |ui| {
             widgets::section_title(ui, "Vault");
@@ -260,9 +266,9 @@ impl AegisApp {
         });
 
         if hosting {
-            ui.add_space(theme::SPACE_L);
+            ui.add_space(theme::params().section_gap);
             self.host_status_card(ui);
-            ui.add_space(theme::SPACE_L);
+            ui.add_space(theme::params().section_gap);
             self.log_card(ui);
         }
     }
@@ -308,6 +314,7 @@ impl AegisApp {
                 ui,
                 self.qr_texture.as_ref(),
                 "Scan with the AegisLAN app to pair — the code refreshes itself every few minutes.",
+                Some(&self.logo),
             );
         });
     }
@@ -330,7 +337,7 @@ impl AegisApp {
             "Sign in here, then open the full file manager in your browser — \
              it is the same web app the server shows everyone.",
         );
-        ui.add_space(theme::SPACE_L);
+        ui.add_space(theme::params().section_gap);
 
         widgets::card(ui, |ui| {
             ui.horizontal(|ui| {
@@ -381,7 +388,7 @@ impl AegisApp {
                 }
             }
         });
-        ui.add_space(theme::SPACE_L);
+        ui.add_space(theme::params().section_gap);
 
         widgets::card(ui, |ui| {
             widgets::section_title(ui, "Sign in");
@@ -469,27 +476,30 @@ impl eframe::App for AegisApp {
         self.sync_qr(ctx);
         self.capture_boot();
 
-        // AppShell: paper header band — shelf-bars logo, Fraunces
-        // wordmark, version, and the segmented Host | Connect switch.
+        // AppShell: header band — shelf-bars logo, Fraunces
+        // wordmark, version, and the segmented Host | Connect
+        // switch. Its fill, sizes and optional extras (medallion
+        // ring, rule underneath, hidden version line) are the
+        // active design variant's parameters (theme.rs).
+        let hp = theme::params();
         egui::TopBottomPanel::top("header")
             .frame(
                 egui::Frame::none()
-                    .fill(theme::PAPER)
-                    .inner_margin(egui::Margin::symmetric(theme::SPACE_XL, theme::SPACE_M)),
+                    .fill(hp.header_fill)
+                    .inner_margin(egui::Margin::symmetric(theme::SPACE_XL, hp.header_pad_y)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.image(egui::load::SizedTexture::new(
-                        self.logo.id(),
-                        egui::vec2(40.0, 40.0),
-                    ));
+                    widgets::logo_medallion(ui, &self.logo, hp.logo_size);
                     ui.add_space(theme::SPACE_S);
                     ui.vertical(|ui| {
-                        ui.label(theme::display(24.0, "AegisLAN"));
-                        ui.label(theme::muted(
-                            12.0,
-                            format!("Desktop · v{}", crate::config::APP_VERSION),
-                        ));
+                        ui.label(theme::header_title(hp.wordmark_size, "AegisLAN"));
+                        if hp.show_version {
+                            ui.label(theme::header_sub(
+                                12.0,
+                                format!("Desktop · v{}", crate::config::APP_VERSION),
+                            ));
+                        }
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // The horizontal wrapper keeps the segments
@@ -504,13 +514,20 @@ impl eframe::App for AegisApp {
                         });
                     });
                 });
+                if hp.header_rule {
+                    ui.add_space(theme::SPACE_S);
+                    widgets::row_separator(ui);
+                }
             });
 
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
                     .fill(theme::PAPER)
-                    .inner_margin(egui::Margin::symmetric(theme::SPACE_XL, theme::SPACE_L)),
+                    .inner_margin(egui::Margin::symmetric(
+                        theme::params().page_margin_x,
+                        theme::SPACE_L,
+                    )),
             )
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
