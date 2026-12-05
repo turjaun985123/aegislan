@@ -85,7 +85,8 @@ fn shelf_button(
         f32::INFINITY,
         egui::TextStyle::Button,
     );
-    let desired = (galley.size() + 2.0 * padding).at_least(min_size);
+    let raw = galley.size() + 2.0 * padding;
+    let desired = egui::vec2(raw.x.max(min_size.x), raw.y.max(min_size.y));
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, response) = ui.allocate_at_least(desired, sense);
     if ui.is_rect_visible(rect) {
