@@ -12,17 +12,17 @@ android {
         applicationId = "com.aegislan.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 15
-        versionName = "2.7.0"
+        versionCode = 16
+        versionName = "2.7.1"
     }
 
     // v2.1.0: per-ABI release APKs (arm64-v8a for modern 64-bit phones,
     // armeabi-v7a for older 32-bit phones) plus a universal APK that runs
     // on both. versionCode scheme (see the androidComponents block below):
-    // base versionCode 15, +1000 for armeabi-v7a (1015), +2000 for
-    // arm64-v8a (2015), +3000 for universal (3015). Every variant of a
+    // base versionCode 16, +1000 for armeabi-v7a (1016), +2000 for
+    // arm64-v8a (2016), +3000 for universal (3016). Every variant of a
     // release therefore has a unique, monotonically increasing code, and
-    // any v2.7.0 APK updates an older install in place. (v2.5.1 shipped
+    // any v2.7.1 APK updates an older install in place. (v2.5.1 shipped
     // codes 1011/2011/3011 by mistake — its per-ABI override kept the
     // old base; v2.5.2 fixed the override.)
     splits {
@@ -91,7 +91,7 @@ androidComponents {
                 "arm64-v8a" -> 2000
                 else -> 3000  // universal APK (no ABI filter)
             }
-            output.versionCode.set(15 + offset)
+            output.versionCode.set(16 + offset)
         }
     }
 }
